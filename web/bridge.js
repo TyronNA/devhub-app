@@ -364,10 +364,13 @@
     return r;
   }
   function sessRow(x,depth,withProject){
-    var k=x.provider+'|'+x.nativeSessionId,st=x.status==='running'?'\u23F3 ':x.status==='failed'?'\u26A0 ':'';
+    var k=x.provider+'|'+x.nativeSessionId,st=x.status==='running'?'\u23F3 ':x.status==='failed'?'\u26A0 ':x.status==='cancelled'?'\u23F9 ':'';
     var r=tRow(depth,{cls:'tree-s'+(k===curSid?' on':''),icon:x.provider==='claude'?'\u2733':'\u25CE',color:x.provider==='claude'?'#d97757':'',
       label:st+(x.name||x.title),badge:withProject?x.projectName:'',title:(x.name||x.title)+'\n'+x.projectName+' \u00B7 '+x.provider+' \u00B7 '+x.status+' \u00B7 '+ago(x.updatedAt),
       onClick:function(){openPicked({value:k});},onMenu:function(){sessionActions(x);}});
+    // Dừng một chạm ngay trên dòng: qua menu ⋯ là hai bước cho việc cần làm gấp nhất.
+    if(x.status==='running'){var b=document.createElement('button');b.className='tree-stop';b.textContent='\u25A0';b.title='Stop';
+      b.onclick=function(ev){ev.stopPropagation();POST({type:'stopSession',provider:x.provider,id:x.nativeSessionId});};r.insertBefore(b,r.lastChild);}
     r.setAttribute('data-k',k); return r;
   }
   function renderTree(){
