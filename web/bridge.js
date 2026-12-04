@@ -78,6 +78,8 @@
       if(x.type==='accountSwitched'){pickAccount('\u2713 '+(x.message||''));return;}
       // Message riêng của app (không có ở extension): chat.js không biết, bridge nuốt.
       if(x.type==='sessionsChanged'){if(dOpen)fillDrawer();return;}
+      if(x.type==='portsChanged'){pickPorts();return;}
+      if(x.type==='portKilled'){portKilled(x);return;}
       if(x.type==='workspaceAdded'||x.type==='projectAdded'){var cb=afterAdd;afterAdd=null;if(cb)cb(x);return;}
       inbound(x);
     };
@@ -240,6 +242,7 @@
     var tools=document.createElement('span'); tools.className='sheet-tools';
     tools.appendChild(headBtn('\u27F3','Refresh history',function(){POST({type:'refreshHistory'});}));
     tools.appendChild(headBtn('\uD83D\uDCC1','Projects',function(){settle(false);manageProjects();}));
+    tools.appendChild(headBtn('\uD83D\uDD0C','Ports',function(){settle(false);pickPorts();}));
     tools.appendChild(headBtn('+','New chat',function(){settle(false);POST({type:'newTab'});}));
     head.appendChild(tools); return head;
   }
@@ -405,6 +408,35 @@
         openInput('New workspace','','',function(v){if(!v.trim())return;afterAdd=function(x){if(x.workspace)add(x.workspace.id);};POST({type:'addWorkspace',name:v});});
       });
     });
+  }
+  // ---------- ports ----------
+  /** Một dòng cho mỗi cổng; mô tả là nhóm (project/thư mục) để ô lọc gõ tên repo là ra. */
+  function pickPorts(note){
+    fetch('/api/ports').then(function(r){return r.json();}).then(function(d){
+      var items=[];
+      (d.groups||[]).forEach(function(g){(g.procs||[]).forEach(function(p){(p.ports||[]).forEach(function(port){
+        items.push({label:(g.pinned?'\uD83D\uDCCC ':'')+':'+port+'  '+p.command,description:(g.pinned?p.group:g.name)||'',value:String(port),port:port,proc:p,pinned:g.pinned});
+      });});});
+      openSheet('Ports',items,portActions,false,note);
+    }).catch(function(){inbound({type:'error',message:'Could not scan ports.'});});
+  }
+  function portActions(it){
+    var p=it.proc,port=it.port;
+    openSheet(':'+port+' \u00B7 '+p.command,[{label:'Open in browser',value:'open'},{label:'Copy port',value:'copy'},
+      {label:it.pinned?'Unpin':'Pin to top',value:'pin'},{label:'Kill\u2026',description:'pid '+p.pid,value:'kill'}],function(c){
+      // Trên điện thoại "localhost" là chính cái điện thoại: mở theo host đang xem trang này.
+      if(c.value==='open')window.open('http://'+(window.location.hostname||'localhost')+':'+port,'_blank');
+      else if(c.value==='copy')copyText('Port',String(port));
+      else if(c.value==='pin')POST({type:'pinPort',port:port,on:!it.pinned});
+      // Nhầm một cái là chết ControlCenter/Code Helper, không undo được ⇒ hỏi lại.
+      else if(c.value==='kill')openSheet('Kill '+p.command+' (pid '+p.pid+') on :'+port+'?',[{label:'Kill',description:p.cwd||'(no cwd)',value:'yes'},{label:'Cancel',value:'no'}],
+        function(k){if(k.value==='yes')POST({type:'killPort',pid:p.pid,port:port});});
+    });
+  }
+  function portKilled(x){
+    if(!x.alive){pickPorts('\u2713 :'+x.port+' killed');return;}
+    openSheet('pid '+x.pid+' still running after SIGTERM',[{label:'Force kill',value:'yes'},{label:'Leave it',value:'no'}],
+      function(k){if(k.value==='yes')POST({type:'killPort',pid:x.pid,port:x.port,force:true});});
   }
   /** Nhảy sang session đang chạy kế tiếp/trước đó (vòng). */
   function cycleRunning(dir){

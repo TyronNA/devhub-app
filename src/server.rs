@@ -98,6 +98,7 @@ pub fn router(st: Arc<AppState>) -> Router {
         .route("/api/stream", get(stream_route))
         .route("/api/file", get(file))
         .route("/api/sessions", get(sessions))
+        .route("/api/ports", get(ports))
         .route("/api/choices", get(choices))
         .route("/api/msg", post(msg))
         .layer(DefaultBodyLimit::max(MAX_BODY))
@@ -200,6 +201,10 @@ async fn sessions(State(st): State<Arc<AppState>>, h: HeaderMap, Query(q): Query
     if !st.authed(&h) { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad or missing token."); }
     let limit = q.get("limit").and_then(|x| x.parse::<usize>().ok()).unwrap_or(200).clamp(1, 5000);
     match ask(&st, |reply| Cmd::Sessions { limit, reply }).await { Some(v) => ([(header::CACHE_CONTROL, "no-store")], Json(v)).into_response(), None => text(StatusCode::SERVICE_UNAVAILABLE, "hub down") }
+}
+async fn ports(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
+    if !st.authed(&h) { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad or missing token."); }
+    match ask(&st, |reply| Cmd::Ports { reply }).await { Some(v) => ([(header::CACHE_CONTROL, "no-store")], Json(v)).into_response(), None => text(StatusCode::SERVICE_UNAVAILABLE, "hub down") }
 }
 async fn choices(State(st): State<Arc<AppState>>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
     if !st.authed(&h) { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad or missing token."); }

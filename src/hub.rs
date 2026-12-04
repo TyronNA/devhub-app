@@ -26,6 +26,9 @@ pub enum Cmd {
     Disconnect { id: String },
     Msg { client: String, body: Value, reply: oneshot::Sender<bool> },
     Sessions { limit: usize, reply: oneshot::Sender<Value> },
+    Ports { reply: oneshot::Sender<Value> },
+    /// Kết quả việc chạy nền (kill cổng…) gửi về đúng client.
+    Post { client: String, msg: Value },
     Choices { client: String, kind: String, reply: oneshot::Sender<Value> },
     Proc(ProcMsg),
     Codex(CodexMsg),
@@ -125,6 +128,7 @@ pub struct Hub {
     cscan: Arc<chistory::ScanCache>,
     /// `pending:` → id thật: bridge nối lại có thể mở session theo id cũ ngay sau rekey.
     aliases: HashMap<String, String>,
+    pins: std::collections::HashSet<u16>,
     ticks: u64,
     scanning: bool,
 }
@@ -149,10 +153,12 @@ pub fn start(cfg: Config, data: PathBuf) -> UnboundedSender<Cmd> {
     let stale: Vec<Session> = store.all().iter().filter(|s| s.status == "running").cloned().collect();
     for mut s in stale { s.status = "imported".into(); store.upsert(s); }
     let known_slash = std::fs::read(data.join("devhub").join("slash.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let pins = std::fs::read(data.join("devhub").join("ports.json")).ok().and_then(|b| serde_json::from_slice::<Vec<u16>>(&b).ok()).unwrap_or_default().into_iter().collect();
     let hub = Hub { cfg, data, store, clients: HashMap::new(), buffers: Buffers::default(), loading: HashMap::new(), perms: HashMap::new(), procs: HashMap::new(),
         active: HashSet::new(), out_of_turn: HashSet::new(), saw_error: HashSet::new(), cancelled: HashSet::new(), retired: HashSet::new(), queues: HashMap::new(),
         seen: VecDeque::new(), known_slash, scan: Arc::new(history::ScanCache::default()), tx: tx.clone(), proc_tx, codex_tx, cturns: HashMap::new(), next_turn: 1,
-        compacting: HashSet::new(), cscan: Arc::new(chistory::ScanCache::default()), aliases: HashMap::new(), ticks: 0, scanning: false };
+        compacting: HashSet::new(), cscan: Arc::new(chistory::ScanCache::default()), aliases: HashMap::new(),
+        pins, ticks: 0, scanning: false };
     tokio::spawn(hub.run(rx));
     let t = tx.clone();
     tokio::spawn(async move { let mut iv = tokio::time::interval(std::time::Duration::from_secs(1)); loop { iv.tick().await; if t.send(Cmd::Tick).is_err() { break; } } });
@@ -185,6 +191,11 @@ impl Hub {
                     if let Err(e) = self.handle(&client, body) { self.post(&client, json!({"type":"error","message":e})); }
                 }
                 Cmd::Sessions { limit, reply } => { let _ = reply.send(self.session_list(limit)); }
+                Cmd::Ports { reply } => {
+                    let (projects, pins) = (self.store.workspaces.projects.clone(), self.pins.clone());
+                    tokio::task::spawn_blocking(move || { let _ = reply.send(json!({"groups":crate::ports::group(&crate::ports::scan(), &projects, &pins)})); });
+                }
+                Cmd::Post { client, msg } => self.post(&client, msg),
                 Cmd::Choices { client, kind, reply } => { let _ = reply.send(self.choices(&client, &kind)); }
                 Cmd::Proc(m) => self.on_proc(m),
                 Cmd::Codex(m) => self.on_codex(m),
@@ -711,6 +722,28 @@ impl Hub {
                 if let Some(s) = self.store.get(&p, &id).cloned() { self.cancel(&s); self.sessions_changed(); }
             }
             "refreshHistory" => { self.scan_history(); }
+            "pinPort" => {
+                let Some(port) = m["port"].as_u64().filter(|p| *p > 0 && *p < 65536) else { return Ok(()) };
+                if m["on"] == true { self.pins.insert(port as u16); } else { self.pins.remove(&(port as u16)); }
+                let mut v: Vec<u16> = self.pins.iter().copied().collect(); v.sort();
+                let _ = crate::store::write_atomic(&self.data.join("devhub").join("ports.json"), serde_json::to_string(&v).unwrap_or_default().as_bytes());
+                self.post(client, json!({"type":"portsChanged"}));
+            }
+            "killPort" => {
+                let (Some(pid), Some(port)) = (m["pid"].as_u64().filter(|p| *p > 1 && *p < u32::MAX as u64), m["port"].as_u64().filter(|p| *p > 0 && *p < 65536)) else { return Ok(()) };
+                let (pid, port, force, tx, client) = (pid as u32, port as u16, m["force"] == true, self.tx.clone(), client.to_string());
+                // Chỉ kill pid ĐANG giữ đúng cổng đó: client hỏng không biến route này thành `kill` tuỳ ý.
+                tokio::task::spawn_blocking(move || {
+                    let msg = if !crate::ports::listening(pid, port) && !(force && crate::ports::alive(pid)) { json!({"type":"error","message":format!("pid {pid} is no longer listening on :{port}")}) }
+                    else {
+                        // SIGTERM để nó tự dọn; phớt lờ thì client hỏi tiếp có SIGKILL không.
+                        crate::ports::signal(pid, if force { "KILL" } else { "TERM" });
+                        std::thread::sleep(std::time::Duration::from_millis(1200));
+                        json!({"type":"portKilled","pid":pid,"port":port,"alive":crate::ports::alive(pid)})
+                    };
+                    let _ = tx.send(Cmd::Post { client, msg });
+                });
+            }
             "addWorkspace" => {
                 let name = m["name"].as_str().unwrap_or("").trim().to_string();
                 if name.is_empty() { return Err("Workspace name is required".into()); }

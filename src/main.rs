@@ -2,6 +2,7 @@ mod claude;
 mod codex;
 mod config;
 mod hub;
+mod ports;
 mod server;
 mod store;
 mod window;

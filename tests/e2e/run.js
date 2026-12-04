@@ -85,6 +85,18 @@ function take(){msgs.length=0;}
   take();await post({type:'sendPrompt',text:'slow stop from list'});await waitFor(x=>x.type==='sessionUpdated'&&x.session.status==='running');
   await post({type:'stopSession',provider:'claude',id:sid});ok(!!await waitFor(x=>x.type==='sessionUpdated'&&x.session.status==='cancelled'),'stopSession từ drawer → cancelled');
   await new Promise(r=>setTimeout(r,1500));
+  // ---------- ports ----------
+  const net=require('net');const lsrv=net.createServer();await new Promise(r=>lsrv.listen(0,'127.0.0.1',r));const lport=lsrv.address().port;
+  const pg=await (await fetch(base+'/api/ports',{headers:H})).json();const mine=pg.groups.flatMap(g=>g.procs).find(p=>p.pid===process.pid);
+  ok(mine&&mine.ports.includes(lport),'/api/ports thấy cổng đang LISTEN của process này (:'+lport+')');
+  take();await post({type:'pinPort',port:lport,on:true});await waitFor(x=>x.type==='portsChanged');
+  const pg2=await (await fetch(base+'/api/ports',{headers:H})).json();ok(pg2.groups[0].pinned&&pg2.groups[0].procs.some(p=>p.ports.includes(lport)),'ghim → nhóm Pinned ở đầu');
+  ok(JSON.parse(fs.readFileSync(path.join(data,'devhub','ports.json'),'utf8')).includes(lport),'ports.json lưu cổng ghim');
+  take();await post({type:'killPort',pid:process.pid,port:lport+1});const kerr=await waitFor(x=>x.type==='error'&&/no longer listening/.test(x.message));ok(!!kerr,'kill pid không giữ đúng cổng → từ chối');
+  const victim=spawn(process.execPath,['-e',"require('net').createServer().listen(0,'127.0.0.1',function(){console.log(this.address().port)})"]);
+  const vport=await new Promise(r=>victim.stdout.once('data',d=>r(Number(String(d).trim()))));await new Promise(r=>setTimeout(r,300));
+  take();await post({type:'killPort',pid:victim.pid,port:vport});const kd=await waitFor(x=>x.type==='portKilled');ok(kd.alive===false&&victim.exitCode!==0,'killPort → process giữ cổng chết');
+  lsrv.close();
   // ---------- Codex ----------
   take();await post({type:'setProvider',provider:'codex'});const cd=await waitFor(x=>x.type==='draftSelected');ok(cd.draft.provider==='codex','setProvider codex → draft codex');
   const cm=await (await fetch(base+'/api/choices?kind=model&c='+c,{headers:H})).json();ok(cm.items.some(i=>i.value==='fake-1'&&i.label==='Fake One'),'model Codex lấy từ `codex debug models`');
