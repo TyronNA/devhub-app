@@ -35,6 +35,8 @@ pub enum Cmd {
     Loaded { key: String, result: Result<Vec<Value>, String> },
     History(Vec<Session>),
     PermTimeout { id: String },
+    /// Đọc git xong (`None` = không phải repo).
+    Git { root: String, status: Option<Value> },
     Tick,
     Shutdown { reply: oneshot::Sender<()> },
 }
@@ -50,6 +52,9 @@ struct Client {
 struct Queued { text: String, images: Vec<String> }
 struct Perm { provider: String, sid: String, input: Value, req: Value }
 /// Một process codex (exec một lượt, hoặc app-server lúc nén). `sid` đổi khi rekey.
+/// Cache chip git theo root: `at` = lần đọc xong gần nhất (ms), `inflight` = single-flight.
+#[derive(Default)]
+struct GitEntry { at: f64, status: Option<Value>, inflight: bool, hot: bool }
 struct CTurn { provider: String, sid: String, pid: Option<u32>, compact: bool, cancelled: bool }
 
 /// LRU nhỏ: 12 session × 1.500 event. Session nằm ngoài thì mở lại đọc từ transcript.
@@ -129,6 +134,7 @@ pub struct Hub {
     /// `pending:` → id thật: bridge nối lại có thể mở session theo id cũ ngay sau rekey.
     aliases: HashMap<String, String>,
     pins: std::collections::HashSet<u16>,
+    git: HashMap<String, GitEntry>,
     ticks: u64,
     scanning: bool,
 }
@@ -158,7 +164,7 @@ pub fn start(cfg: Config, data: PathBuf) -> UnboundedSender<Cmd> {
         active: HashSet::new(), out_of_turn: HashSet::new(), saw_error: HashSet::new(), cancelled: HashSet::new(), retired: HashSet::new(), queues: HashMap::new(),
         seen: VecDeque::new(), known_slash, scan: Arc::new(history::ScanCache::default()), tx: tx.clone(), proc_tx, codex_tx, cturns: HashMap::new(), next_turn: 1,
         compacting: HashSet::new(), cscan: Arc::new(chistory::ScanCache::default()), aliases: HashMap::new(),
-        pins, ticks: 0, scanning: false };
+        pins, git: HashMap::new(), ticks: 0, scanning: false };
     tokio::spawn(hub.run(rx));
     let t = tx.clone();
     tokio::spawn(async move { let mut iv = tokio::time::interval(std::time::Duration::from_secs(1)); loop { iv.tick().await; if t.send(Cmd::Tick).is_err() { break; } } });
@@ -205,6 +211,7 @@ impl Hub {
                     if let Some(p) = self.perms.get(&id) { let (pr, sid) = (p.provider.clone(), p.sid.clone()); self.close_card(&pr, &sid, &id, "expired"); }
                     self.settle(&id, false, None, true, None);
                 }
+                Cmd::Git { root, status } => self.on_git(root, status),
                 Cmd::Tick => self.tick(),
                 Cmd::Shutdown { reply } => {
                     for id in self.perms.keys().cloned().collect::<Vec<_>>() { self.settle(&id, false, None, false, None); }
@@ -586,8 +593,49 @@ impl Hub {
         if keep_scroll { msg["keepScroll"] = json!(true); }
         self.post(client, msg);
         self.post_options(client); self.post_queue(client);
-        self.post(client, json!({"type":"scm"}));
+        self.post_scm(client);
         self.replay_perms(client);
+    }
+    // ---------- chip git ----------
+    fn git_root_of(&self, client: &str) -> Option<String> {
+        let p = self.clients.get(client)?.project.as_ref()?;
+        Some(p.git_root.clone().filter(|g| !g.is_empty()).unwrap_or_else(|| p.root_path.clone()))
+    }
+    /// Gửi ngay bản cache (đổi tab không phải chờ git) rồi đọc lại; bản mới khác thì `on_git` đẩy tiếp.
+    fn post_scm(&mut self, client: &str) {
+        let Some(root) = self.git_root_of(client) else { self.post(client, json!({"type":"scm"})); return };
+        let st = self.git.get(&root).and_then(|e| e.status.clone());
+        self.post(client, json!({"type":"scm","status":st}));
+        self.refresh_git(root);
+    }
+    fn refresh_git(&mut self, root: String) {
+        let e = self.git.entry(root.clone()).or_default(); if e.inflight { return; } e.inflight = true;
+        let tx = self.tx.clone();
+        tokio::task::spawn_blocking(move || { let status = crate::git::read(&root); let _ = tx.send(Cmd::Git { root, status }); });
+    }
+    fn on_git(&mut self, root: String, status: Option<Value>) {
+        let e = self.git.entry(root.clone()).or_default(); e.inflight = false; e.at = now_ms();
+        if e.status == status { return; }
+        e.status = status.clone();
+        let viewers: Vec<String> = self.clients.keys().filter(|c| self.git_root_of(c).as_deref() == Some(root.as_str())).cloned().collect();
+        for c in viewers { self.post(&c, json!({"type":"scm","status":status})); }
+    }
+    /// Chỉ đọc root ĐANG có người xem. Có lượt chạy thì 5 s (agent đang sửa file), không thì 30 s.
+    fn poll_git(&mut self) {
+        let mut roots: HashMap<String, bool> = HashMap::new();
+        for (id, c) in &self.clients {
+            let Some(r) = self.git_root_of(id) else { continue };
+            let hot = c.session.as_ref().map(|s| self.is_busy(&s.provider, &s.native_session_id)).unwrap_or(false);
+            *roots.entry(r).or_default() |= hot;
+        }
+        let now = now_ms();
+        self.git.retain(|r, e| e.inflight || roots.contains_key(r));
+        for (r, hot) in roots {
+            let e = self.git.entry(r.clone()).or_default();
+            // Lượt vừa xong: file sửa ở mấy giây cuối không được chờ thêm 30 s mới hiện.
+            let ended = e.hot && !hot; e.hot = hot;
+            if ended || now - e.at >= if hot { 5_000.0 } else { 30_000.0 } { self.refresh_git(r); }
+        }
     }
     fn attachment_roots(&self) -> Vec<String> {
         // Gồm cả thư mục của extension cũ: transcript cũ mang path ảnh dưới đó.
@@ -607,7 +655,7 @@ impl Hub {
         if let Some(c) = self.clients.get_mut(client) { *c = Client { tx: c.tx.clone(), session: None, draft: Some(draft), workspace: Some(workspace.clone()), project: Some(project.clone()), model, effort, shown: None }; }
         self.queues.remove(&format!("draft:{client}"));
         self.post(client, json!({"type":"draftSelected","draft":{"workspace":workspace,"project":project,"provider":provider},"events":[]}));
-        self.post_options(client); self.post_queue(client); self.post(client, json!({"type":"scm"}));
+        self.post_options(client); self.post_queue(client); self.post_scm(client);
     }
     fn handle(&mut self, client: &str, m: Value) -> Result<(), String> {
         let ty = m["type"].as_str().unwrap_or("").to_string();
@@ -887,6 +935,7 @@ impl Hub {
     fn tick(&mut self) {
         self.ticks += 1;
         self.store.flush();
+        if self.ticks % 5 == 0 { self.poll_git(); }
         if self.ticks % 60 == 0 {
             self.scan_history();
             // Mỗi process claude ~200 MB: thu hồi khi bỏ không. Còn task nền/lượt tự mở thì hẹn lại.

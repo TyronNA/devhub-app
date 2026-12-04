@@ -3,6 +3,7 @@ mod codex;
 mod config;
 mod hub;
 mod ports;
+mod git;
 mod server;
 mod store;
 mod window;

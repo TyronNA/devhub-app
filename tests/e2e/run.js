@@ -85,6 +85,17 @@ function take(){msgs.length=0;}
   take();await post({type:'sendPrompt',text:'slow stop from list'});await waitFor(x=>x.type==='sessionUpdated'&&x.session.status==='running');
   await post({type:'stopSession',provider:'claude',id:sid});ok(!!await waitFor(x=>x.type==='sessionUpdated'&&x.session.status==='cancelled'),'stopSession từ drawer → cancelled');
   await new Promise(r=>setTimeout(r,1500));
+  // ---------- chip git ----------
+  take();
+  await post({type:'openProject',projectId:'p1'});await waitFor(x=>x.type==='draftSelected');await new Promise(r=>setTimeout(r,500));
+  ok(msgs.some(x=>x.type==='scm')&&msgs.filter(x=>x.type==='scm').every(x=>!x.status),'project chưa phải repo → chip ẩn');
+  const {execFileSync}=require('child_process');const g=(...a)=>execFileSync('git',['-C',proj,'-c','user.email=t@t','-c','user.name=t',...a]);
+  g('init','-q','-b','main');fs.writeFileSync(path.join(proj,'a.txt'),'1\n2\n');g('add','.');g('commit','-qm','x');
+  fs.writeFileSync(path.join(proj,'a.txt'),'1\nhai\n3\n');fs.writeFileSync(path.join(proj,'tệp mới.txt'),'x');
+  take();await post({type:'openProject',projectId:'p1'});
+  const scm=await waitFor(x=>x.type==='scm'&&x.status&&x.status.branch);
+  ok(scm.status.branch==='main'&&scm.status.files===2&&scm.status.added===2&&scm.status.removed===1&&scm.status.untracked===1,'repo bẩn → chip: main, 2 file, +2 −1, 1 untracked');
+  ok(scm.status.changes.some(c=>c.path==='tệp mới.txt'&&c.untracked),'tên file tiếng Việt không bị escape');
   // ---------- ports ----------
   const net=require('net');const lsrv=net.createServer();await new Promise(r=>lsrv.listen(0,'127.0.0.1',r));const lport=lsrv.address().port;
   const pg=await (await fetch(base+'/api/ports',{headers:H})).json();const mine=pg.groups.flatMap(g=>g.procs).find(p=>p.pid===process.pid);
