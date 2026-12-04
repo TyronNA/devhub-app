@@ -84,13 +84,42 @@ impl Store {
         s.dirty = false;
         s
     }
-    fn put(&mut self, x: Session) {
+    fn put(&mut self, mut x: Session) {
         let k = x.key();
-        if let Some(&i) = self.index.get(&k) { self.sessions[i] = x; } else { self.index.insert(k, self.sessions.len()); self.sessions.push(x); }
+        // `name` chỉ `rename` ghi: lượt đang chạy upsert bản chụp trước khi đổi tên, ghi thẳng là lật tên về cũ.
+        if let Some(&i) = self.index.get(&k) { match self.sessions[i].extra.get("name") { Some(n) => { x.extra.insert("name".into(), n.clone()); } None => { x.extra.remove("name"); } } self.sessions[i] = x; } else { self.index.insert(k, self.sessions.len()); self.sessions.push(x); }
         self.dirty = true;
     }
     pub fn get(&self, provider: &str, id: &str) -> Option<&Session> { self.index.get(&skey(provider, id)).map(|&i| &self.sessions[i]) }
     pub fn upsert(&mut self, x: Session) { self.put(x); }
+    /// Tên rỗng = quay về tiêu đề lấy từ prompt đầu.
+    pub fn rename(&mut self, provider: &str, id: &str, name: &str) -> Option<Session> {
+        let &i = self.index.get(&skey(provider, id))?;
+        if name.is_empty() { self.sessions[i].extra.remove("name"); } else { self.sessions[i].extra.insert("name".into(), Value::String(name.into())); }
+        self.dirty = true; Some(self.sessions[i].clone())
+    }
+    fn save_workspaces(&mut self) {
+        match serde_json::to_vec(&self.workspaces) { Ok(b) => { if let Err(e) = write_atomic(&self.dir.join("workspaces.json"), &b) { eprintln!("devhub: ghi workspaces.json lỗi: {e}"); } } Err(e) => eprintln!("devhub: serialize workspaces lỗi: {e}") }
+    }
+    pub fn add_workspace(&mut self, name: &str) -> Workspace {
+        let now = now_ms(); let w = Workspace { id: uuid::Uuid::new_v4().to_string(), name: name.into(), created_at: now, updated_at: now };
+        self.workspaces.workspaces.push(w.clone()); self.save_workspaces(); w
+    }
+    pub fn rename_workspace(&mut self, id: &str, name: &str) -> Option<()> {
+        let w = self.workspaces.workspaces.iter_mut().find(|w| w.id == id)?; w.name = name.into(); w.updated_at = now_ms(); self.save_workspaces(); Some(())
+    }
+    pub fn add_project(&mut self, workspace_id: &str, name: String, root: String, git_root: Option<String>) -> Result<Project, String> {
+        if !self.workspaces.workspaces.iter().any(|w| w.id == workspace_id) { return Err("Workspace not found".into()); }
+        let key = crate::claude::history::path_key(&root);
+        if self.workspaces.projects.iter().any(|p| p.workspace_id == workspace_id && crate::claude::history::path_key(&p.root_path) == key) { return Err("Project already exists in workspace".into()); }
+        let now = now_ms(); let p = Project { id: uuid::Uuid::new_v4().to_string(), workspace_id: workspace_id.into(), name, root_path: root, git_root, created_at: now, updated_at: now };
+        self.workspaces.projects.push(p.clone()); self.save_workspaces(); Ok(p)
+    }
+    /// Chỉ gỡ khỏi Dev Hub; lịch sử gốc của Claude/Codex không bị đụng.
+    pub fn remove_project(&mut self, id: &str) -> Option<()> {
+        let n = self.workspaces.projects.len(); self.workspaces.projects.retain(|p| p.id != id);
+        if self.workspaces.projects.len() == n { return None; } self.save_workspaces(); Some(())
+    }
     /// Rekey `pending:` → id thật của Codex.
     pub fn remove(&mut self, provider: &str, id: &str) {
         let Some(i) = self.index.remove(&skey(provider, id)) else { return };
@@ -152,6 +181,32 @@ pub fn merge_usage(prev: Option<&Value>, next: &Value) -> Value {
         }
     }
     Value::Object(out)
+}
+/// Như `ProjectResolver`: thư mục con của repo thì gắn vào gốc git, không thì giữ nguyên thư mục.
+pub fn resolve_project(input: &str) -> Result<(String, String, Option<String>), String> {
+    let p = crate::config::expand_home(input);
+    let real = std::fs::canonicalize(&p).map_err(|_| format!("Folder does not exist: {input}"))?;
+    if !real.is_dir() { return Err(format!("Not a folder: {input}")); }
+    let git = std::process::Command::new("git").arg("-C").arg(&real).args(["rev-parse", "--show-toplevel"]).stderr(std::process::Stdio::null()).output().ok()
+        .filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty())
+        .and_then(|g| std::fs::canonicalize(g).ok());
+    let root = git.clone().unwrap_or(real);
+    let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| root.to_string_lossy().into_owned());
+    Ok((name, root.to_string_lossy().into_owned(), git.map(|g| g.to_string_lossy().into_owned())))
+}
+/// Gợi ý cho "Add project": thư mục có `.git` dưới ~/Projects, không đi vào bên trong repo.
+pub fn repo_candidates(root: &Path, depth: usize) -> Vec<String> {
+    fn walk(d: &Path, left: usize, out: &mut Vec<String>) {
+        if out.len() >= 300 { return; }
+        if d.join(".git").exists() { out.push(d.to_string_lossy().into_owned()); return; }
+        if left == 0 { return; }
+        let Ok(rd) = std::fs::read_dir(d) else { return };
+        let mut v: Vec<PathBuf> = rd.filter_map(|e| e.ok()).filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false)).map(|e| e.path())
+            .filter(|p| !p.file_name().map(|n| { let n = n.to_string_lossy(); n.starts_with('.') || n == "node_modules" || n == "target" }).unwrap_or(true)).collect();
+        v.sort();
+        for p in v { walk(&p, left - 1, out); }
+    }
+    let mut out = vec![]; walk(root, depth, &mut out); out
 }
 pub fn num(x: f64) -> Value {
     if x.fract() == 0.0 && x.abs() < 9e15 { Value::from(x as i64) } else { serde_json::Number::from_f64(x).map(Value::Number).unwrap_or(Value::Null) }

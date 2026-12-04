@@ -43,7 +43,7 @@ src/server.rs    HTTP routes, passcode login, SSE, media file gate
 src/claude/      process (one long-lived CLI per session), stream-json parser, history scan, accounts
 src/codex/       exec per turn + app-server compaction, live/rollout parsers, history scan, model catalog
 src/window.rs    native window + Edit menu (WKWebView has no Cmd+C/V without one)
-web/             chat.js / chat.css / bridge.js / mobile.css — shared with the extension, unchanged
+web/             chat.js / chat.css from the extension unchanged; bridge.js / mobile.css add the app-only drawer actions
 tests/e2e/       real binary + fake CLI over HTTP: `node tests/e2e/run.js target/debug/devhub`
 ```
 

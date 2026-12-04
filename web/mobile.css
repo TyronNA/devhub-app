@@ -157,3 +157,11 @@ button#send{width:38px;height:38px;border-radius:50%;font-size:20px}
 /* Đang theo ngón thì transform do JS đặt từng frame; để transition là trễ một nhịp. */
 #drawer.dragging .drawer-box,#drawer.dragging .scrim{transition:none}
 .sheet-row.on{background:var(--accent-soft);box-shadow:inset 2px 0 0 var(--accent)}
+/* App: dòng drawer có nút ⋯, tiêu đề nhóm, ô nhập trong sheet. */
+.sheet-tools{display:flex;gap:2px}
+.sheet-line{display:flex;align-items:stretch}
+.sheet-line[hidden]{display:none}
+.sheet-line .sheet-row{flex:1 1 auto;min-width:0}
+.sheet-more{flex:0 0 auto;background:none;border:none;color:var(--vscode-descriptionForeground);font-size:17px;padding:0 12px;border-bottom:1px solid var(--vscode-panel-border)}
+.sheet-section{padding:8px 16px 4px;font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--vscode-descriptionForeground)}
+.sheet-ok{margin-left:8px;font:inherit;font-weight:600;background:var(--accent);color:#fff;border:none;border-radius:8px;padding:8px 14px}

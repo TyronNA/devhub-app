@@ -25,7 +25,7 @@ pub enum Cmd {
     Connect { tx: UnboundedSender<String>, reply: oneshot::Sender<String> },
     Disconnect { id: String },
     Msg { client: String, body: Value, reply: oneshot::Sender<bool> },
-    Sessions { reply: oneshot::Sender<Value> },
+    Sessions { limit: usize, reply: oneshot::Sender<Value> },
     Choices { client: String, kind: String, reply: oneshot::Sender<Value> },
     Proc(ProcMsg),
     Codex(CodexMsg),
@@ -184,12 +184,12 @@ impl Hub {
                     if self.duplicate(&body) { continue; }
                     if let Err(e) = self.handle(&client, body) { self.post(&client, json!({"type":"error","message":e})); }
                 }
-                Cmd::Sessions { reply } => { let _ = reply.send(self.session_list()); }
+                Cmd::Sessions { limit, reply } => { let _ = reply.send(self.session_list(limit)); }
                 Cmd::Choices { client, kind, reply } => { let _ = reply.send(self.choices(&client, &kind)); }
                 Cmd::Proc(m) => self.on_proc(m),
                 Cmd::Codex(m) => self.on_codex(m),
                 Cmd::Loaded { key, result } => self.on_loaded(key, result),
-                Cmd::History(found) => { self.scanning = false; self.store.reconcile(found); }
+                Cmd::History(found) => { self.scanning = false; if self.store.reconcile(found) > 0 { self.sessions_changed(); } }
                 Cmd::PermTimeout { id } => {
                     if let Some(p) = self.perms.get(&id) { let (pr, sid) = (p.provider.clone(), p.sid.clone()); self.close_card(&pr, &sid, &id, "expired"); }
                     self.settle(&id, false, None, true, None);
@@ -249,6 +249,8 @@ impl Hub {
         self.post(client, json!({"type":"optionsChanged","model":c.model,"effort":c.effort,"provider":provider,"slash":slash}));
     }
 
+    /// Drawer/sheet đang mở tự nạp lại; chat.js không biết message này (bridge nuốt).
+    fn sessions_changed(&self) { for id in self.clients.keys() { self.post(id, json!({"type":"sessionsChanged"})); } }
     fn provider_of(&self, client: &str) -> String {
         let Some(c) = self.clients.get(client) else { return "claude".into() };
         c.draft.as_ref().map(|d| d.provider.clone()).or(c.session.as_ref().map(|s| s.provider.clone())).unwrap_or("claude".into())
@@ -260,7 +262,10 @@ impl Hub {
     }
     /// Ghi session + báo mọi tab đang xem. Lượt xong thì đóng permission còn treo và xả hàng chờ.
     fn set_session(&mut self, s: Session) {
+        // Đổi trạng thái thì drawer đang mở phải chuyển dòng giữa Running/Recent.
+        let moved = self.store.get(&s.provider, &s.native_session_id).map(|o| o.status != s.status).unwrap_or(true);
         self.store.upsert(s.clone());
+        if moved { self.sessions_changed(); }
         for v in self.viewers(&s.provider, &s.native_session_id) {
             if let Some(c) = self.clients.get_mut(&v) { c.session = Some(s.clone()); }
             self.post(&v, json!({"type":"sessionUpdated","session":s}));
@@ -281,7 +286,7 @@ impl Hub {
             let session = Session { provider: d.provider.clone(), native_session_id: id.clone(), workspace_id: d.workspace.id.clone(), project_id: d.project.id.clone(), cwd: d.project.root_path.clone(),
                 title: history::truncate_title(&text).replace("Untitled chat", &format!("{} chat", d.provider)), status: "running".into(), created_at: now, updated_at: now, usage: None, model: model.clone(), effort: effort.clone(), extra: Map::new() };
             self.spawn_codex(&session, &text, &images, None, model, effort)?;
-            self.store.upsert(session.clone());
+            self.store.upsert(session.clone()); self.sessions_changed();
             self.active.insert(session.key());
             let mut ev = json!({"type":"user_message","text":text,"timestamp":num(now)}); if !images.is_empty() { ev["images"] = json!(images); }
             self.emit(&session.provider, &id, ev);
@@ -293,7 +298,7 @@ impl Hub {
         let now = now_ms();
         let session = Session { provider: "claude".into(), native_session_id: id.clone(), workspace_id: d.workspace.id.clone(), project_id: d.project.id.clone(), cwd: d.project.root_path.clone(),
             title: history::truncate_title(&text).replace("Untitled chat", "claude chat"), status: "running".into(), created_at: now, updated_at: now, usage: None, model, effort, extra: Map::new() };
-        self.store.upsert(session.clone());
+        self.store.upsert(session.clone()); self.sessions_changed();
         self.active.insert(session.key());
         let mut ev = json!({"type":"user_message","text":text,"timestamp":num(now)}); if !images.is_empty() { ev["images"] = json!(images); }
         if !proc.send(&with_images(&text, &images)) { self.active.remove(&session.key()); proc.close(); return Err("Claude session is not accepting input".into()); }
@@ -579,6 +584,12 @@ impl Hub {
     }
 
     // ---------- message từ client ----------
+    fn default_project(&self) -> Option<(Workspace, Project)> {
+        let want = self.cfg.default_project.trim(); if want.is_empty() { return None; }
+        let path = crate::config::expand_home(want).to_string_lossy().into_owned();
+        let pr = self.store.workspaces.projects.iter().find(|p| p.id == want || p.name == want || history::path_key(&p.root_path) == history::path_key(&path))?.clone();
+        Some((self.store.workspace(&pr.workspace_id)?.clone(), pr))
+    }
     fn new_draft(&mut self, client: &str, workspace: Workspace, project: Project, provider: String) {
         let (model, effort) = self.defaults(&provider);
         let draft = Draft { workspace: workspace.clone(), project: project.clone(), provider: provider.clone() };
@@ -592,7 +603,10 @@ impl Hub {
         let id_ok = |v: &Value| v.as_str().filter(|s| !s.is_empty() && s.len() <= 400).map(String::from);
         match ty.as_str() {
             "ready" => {
-                if self.clients.get(client).and_then(|c| c.session.as_ref()).is_some() { self.push_session(client, false); } else { self.post(client, json!({"type":"empty"})); }
+                let (has_session, has_draft) = self.clients.get(client).map(|c| (c.session.is_some(), c.draft.is_some())).unwrap_or((false, false));
+                if has_session { self.push_session(client, false); }
+                else if let (false, Some((ws, pr))) = (has_draft, self.default_project()) { self.new_draft(client, ws, pr, "claude".into()); return Ok(()); }
+                else { self.post(client, json!({"type":"empty"})); }
                 self.post_options(client); self.post_queue(client);
             }
             "openSession" => {
@@ -619,7 +633,8 @@ impl Hub {
                 let pid = id_ok(&m["projectId"]).unwrap_or_default();
                 let pr = self.store.project(&pid).cloned().ok_or("That project is gone.")?;
                 let ws = self.store.workspace(&pr.workspace_id).cloned().ok_or("That project is gone.")?;
-                self.new_draft(client, ws, pr, "claude".into());
+                let provider = m["provider"].as_str().filter(|p| codex::is_codex(p)).unwrap_or("claude").to_string();
+                self.new_draft(client, ws, pr, provider);
             }
             "newTab" | "setProvider" => {
                 let provider = if ty == "setProvider" { m["provider"].as_str().unwrap_or("").to_string() } else { self.provider_of(client) };
@@ -684,6 +699,51 @@ impl Hub {
                 self.clients.get_mut(client).unwrap().session = Some(n);
             }
             "sendPrompt" => self.send_prompt(client, &m)?,
+            "renameSession" => {
+                let (Some(p), Some(id)) = (id_ok(&m["provider"]), id_ok(&m["id"])) else { return Ok(()) };
+                let name: String = m["name"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect();
+                let s = self.store.rename(&p, &id, &name).ok_or("That session is gone.")?;
+                for v in self.viewers(&p, &id) { if let Some(c) = self.clients.get_mut(&v) { c.session = Some(s.clone()); } self.post(&v, json!({"type":"sessionUpdated","session":s})); }
+                self.sessions_changed();
+            }
+            "stopSession" => {
+                let (Some(p), Some(id)) = (id_ok(&m["provider"]), id_ok(&m["id"])) else { return Ok(()) };
+                if let Some(s) = self.store.get(&p, &id).cloned() { self.cancel(&s); self.sessions_changed(); }
+            }
+            "refreshHistory" => { self.scan_history(); }
+            "addWorkspace" => {
+                let name = m["name"].as_str().unwrap_or("").trim().to_string();
+                if name.is_empty() { return Err("Workspace name is required".into()); }
+                let ws = self.store.add_workspace(&name);
+                self.post(client, json!({"type":"workspaceAdded","workspace":ws}));
+                self.sessions_changed();
+            }
+            "renameWorkspace" => {
+                let (id, name) = (id_ok(&m["workspaceId"]).unwrap_or_default(), m["name"].as_str().unwrap_or("").trim().to_string());
+                if name.is_empty() { return Err("Workspace name is required".into()); }
+                self.store.rename_workspace(&id, &name).ok_or("Workspace not found")?;
+                self.sessions_changed();
+            }
+            "addProject" => {
+                let ws = id_ok(&m["workspaceId"]).unwrap_or_default();
+                let path = m["path"].as_str().unwrap_or("").trim().to_string();
+                let (name, root, git) = crate::store::resolve_project(&path)?;
+                let p = self.store.add_project(&ws, name, root, git)?;
+                self.post(client, json!({"type":"projectAdded","project":p}));
+                // Lịch sử cũ của repo vừa thêm hiện ngay, không đợi nhịp quét 60 s.
+                self.scan_history(); self.sessions_changed();
+            }
+            "removeProject" => {
+                let id = id_ok(&m["projectId"]).unwrap_or_default();
+                self.store.remove_project(&id).ok_or("That project is gone.")?;
+                self.sessions_changed();
+            }
+            "revealProject" => {
+                let id = id_ok(&m["projectId"]).unwrap_or_default();
+                let pr = self.store.project(&id).ok_or("That project is gone.")?;
+                let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+                std::process::Command::new(opener).arg(&pr.root_path).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map_err(|e| e.to_string())?;
+            }
             _ => {} // openFile/openLink/pick* do bridge tự xử phía trình duyệt / cửa sổ.
         }
         Ok(())
@@ -732,18 +792,26 @@ impl Hub {
         let c = &self.cfg.claude; if c.alt_account_file.is_empty() { return Value::Null; }
         json!(if account::alt_root_for(&c.alt_account_file, root).is_some() { &c.alt_account_name } else { &c.default_account_name })
     }
-    fn session_list(&self) -> Value {
+    fn session_list(&self, limit: usize) -> Value {
         let ws = &self.store.workspaces;
         let mut ss: Vec<&Session> = self.store.all().iter().filter(|s| s.provider == "claude" || codex::is_codex(&s.provider)).collect();
         ss.sort_by(|a, b| b.updated_at.partial_cmp(&a.updated_at).unwrap_or(std::cmp::Ordering::Equal));
-        let sessions: Vec<Value> = ss.into_iter().take(200).map(|s| {
+        let total = ss.len();
+        // Session đang chạy luôn có mặt, kể cả khi nằm ngoài trang: drawer gom chúng lên đầu.
+        let sessions: Vec<Value> = ss.into_iter().enumerate().filter(|(i, s)| *i < limit || self.is_busy(&s.provider, &s.native_session_id)).map(|(_, s)| {
             let mut v = serde_json::to_value(s).unwrap_or_default();
             v["projectName"] = json!(self.store.project(&s.project_id).map(|p| p.name.clone()).unwrap_or(s.cwd.clone())); v
         }).collect();
         let projects: Vec<Value> = ws.projects.iter().map(|p| { let mut v = serde_json::to_value(p).unwrap_or_default(); let a = self.account_label(&p.root_path); if !a.is_null() { v["account"] = a; } v }).collect();
-        json!({"workspaces":ws.workspaces,"projects":projects,"sessions":sessions})
+        json!({"workspaces":ws.workspaces,"projects":projects,"sessions":sessions,"total":total})
     }
     fn choices(&mut self, client: &str, kind: &str) -> Value {
+        if kind == "folders" {
+            let have: Vec<String> = self.store.workspaces.projects.iter().map(|p| history::path_key(&p.root_path)).collect();
+            let items = crate::store::repo_candidates(&crate::config::home().join("Projects"), 3).into_iter().filter(|p| !have.contains(&history::path_key(p)))
+                .map(|p| { let name = p.rsplit('/').next().unwrap_or(&p).to_string(); json!({"label":name,"description":p.replacen(&crate::config::home().to_string_lossy().to_string(), "~", 1),"value":p}) }).collect::<Vec<_>>();
+            return json!({"items":items});
+        }
         let provider = self.provider_of(client);
         if let Some(cfg) = self.cfg.codex_for(&provider) {
             let home = cfg.home_dir();

@@ -6,7 +6,7 @@ const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'devhub-e2e-'));const data=path.j
 fs.mkdirSync(path.join(data,'devhub'),{recursive:true});fs.mkdirSync(proj);fs.mkdirSync(path.join(tmp,'claude'));
 const fake=path.join(__dirname,'fake-claude.js');const log=path.join(tmp,'fake.log');
 const fakeCodex=path.join(__dirname,'fake-codex.js');const clog=path.join(tmp,'fake-codex.log');const chome=path.join(tmp,'codex');fs.mkdirSync(chome);
-fs.writeFileSync(path.join(data,'config.json'),JSON.stringify({passcode:'1234',port:0,claude:{executable:fake,model:'',effort:'',appendSystemPrompt:'',autoCompact:''},
+fs.writeFileSync(path.join(data,'config.json'),JSON.stringify({passcode:'1234',port:0,defaultProject:'proj',claude:{executable:fake,model:'',effort:'',appendSystemPrompt:'',autoCompact:''},
   codex:{executable:fakeCodex,home:chome,sandbox:'workspace-write',writableRoots:['~/x','rel'],model:'',effort:''},codexBiz:{executable:fakeCodex,home:path.join(tmp,'codex-biz')}}));
 fs.writeFileSync(path.join(data,'devhub','workspaces.json'),JSON.stringify({version:1,workspaces:[{id:'w1',name:'W',createdAt:1,updatedAt:1}],projects:[{id:'p1',workspaceId:'w1',name:'proj',rootPath:proj,createdAt:1,updatedAt:1}]}));
 fs.writeFileSync(path.join(data,'devhub','sessions.json'),JSON.stringify({version:1,sessions:[]}));
@@ -29,6 +29,7 @@ function take(){msgs.length=0;}
   (async()=>{try{while(true){const {value,done}=await rd.read();if(done)break;sbuf+=Buffer.from(value).toString();let i;while((i=sbuf.indexOf('\n\n'))>=0){const fr=sbuf.slice(0,i);sbuf=sbuf.slice(i+2);const d=fr.split('\n').filter(l=>l.startsWith('data:')).map(l=>l.slice(5).replace(/^ /,'')).join('\n');if(!d)continue;const x=JSON.parse(d);msgs.push(x);waiters=waiters.filter(w=>{if(w.pred(x)){w.res(x);return false;}return true;});}}}catch{}})();
   const hello=await waitFor(x=>x.type==='hello');const c=hello.clientId;ok(!!c,'SSE hello có clientId');
   let seq=0;const post=m=>fetch(base+'/api/msg?c='+c,{method:'POST',headers:H,body:JSON.stringify({...m,__id:'t'+(++seq)})});
+  await post({type:'ready'});const dp=await waitFor(x=>x.type==='draftSelected');ok(dp.draft.project.id==='p1'&&dp.draft.provider==='claude','ready không có session → draft của defaultProject');take();
   ok((await fetch(base+'/api/msg?c=nope',{method:'POST',headers:H,body:'{}'})).status===409,'client lạ → 409');
   await post({type:'openProject',projectId:'p1'});await waitFor(x=>x.type==='draftSelected');ok(true,'openProject → draftSelected');
   await post({type:'sendPrompt',text:'hello'});
@@ -64,6 +65,26 @@ function take(){msgs.length=0;}
   await new Promise(r=>setTimeout(r,500));const s2=m2.find(x=>x.type==='sessionSelected');
   ok(s2&&s2.events.filter(e=>e.type==='user_message').length===7,'client thứ 2 mở session thấy đủ 7 tin người dùng (có '+(s2?s2.events.filter(e=>e.type==='user_message').length:0)+')');
   rd2.cancel().catch(()=>{});
+  // ---------- thao tác session / project ----------
+  take();await post({type:'renameSession',provider:'claude',id:sid,name:'  Tên   mới '});const rn=await waitFor(x=>x.type==='sessionUpdated'&&x.session.name);
+  ok(rn.session.name==='Tên mới'&&msgs.some(x=>x.type==='sessionsChanged'),'renameSession → name gọn khoảng trắng + sessionsChanged');
+  take();await post({type:'sendPrompt',text:'after rename'});await waitFor(x=>x.type==='sessionUpdated'&&x.session.status==='done');
+  ok(msgs.filter(x=>x.type==='sessionUpdated').every(x=>x.session.name==='Tên mới'),'lượt mới không lật tên về cũ');
+  const lim=await (await fetch(base+'/api/sessions?limit=1',{headers:H})).json();ok(lim.sessions.length===1&&lim.total>=1,'/api/sessions?limit=1 + total');
+  const proj2=path.join(tmp,'proj2');fs.mkdirSync(proj2);
+  take();await post({type:'addWorkspace',name:'W2'});const wa=await waitFor(x=>x.type==='workspaceAdded');
+  await post({type:'addProject',workspaceId:wa.workspace.id,path:proj2});const pa=await waitFor(x=>x.type==='projectAdded');ok(pa.project.rootPath===fs.realpathSync(proj2),'addProject → realpath');
+  await post({type:'addProject',workspaceId:wa.workspace.id,path:proj2});const dup=await waitFor(x=>x.type==='error'&&/already exists/.test(x.message));ok(!!dup,'thêm trùng project → lỗi');
+  await post({type:'renameWorkspace',workspaceId:wa.workspace.id,name:'W3'});await new Promise(r=>setTimeout(r,200));
+  let st2=await (await fetch(base+'/api/sessions',{headers:H})).json();ok(st2.workspaces.some(w=>w.name==='W3')&&st2.projects.some(p=>p.id===pa.project.id),'renameWorkspace + project có trong list');
+  await post({type:'removeProject',projectId:pa.project.id});await new Promise(r=>setTimeout(r,200));
+  st2=await (await fetch(base+'/api/sessions',{headers:H})).json();ok(!st2.projects.some(p=>p.id===pa.project.id),'removeProject');
+  ok(JSON.parse(fs.readFileSync(path.join(data,'devhub','workspaces.json'),'utf8')).workspaces.some(w=>w.name==='W3'),'workspaces.json ghi xuống đĩa');
+  take();await post({type:'openProject',projectId:'p1',provider:'codex'});const oc=await waitFor(x=>x.type==='draftSelected');ok(oc.draft.provider==='codex','openProject kèm provider codex');
+  await post({type:'openSession',provider:'claude',id:sid});await waitFor(x=>x.type==='sessionSelected');
+  take();await post({type:'sendPrompt',text:'slow stop from list'});await waitFor(x=>x.type==='sessionUpdated'&&x.session.status==='running');
+  await post({type:'stopSession',provider:'claude',id:sid});ok(!!await waitFor(x=>x.type==='sessionUpdated'&&x.session.status==='cancelled'),'stopSession từ drawer → cancelled');
+  await new Promise(r=>setTimeout(r,1500));
   // ---------- Codex ----------
   take();await post({type:'setProvider',provider:'codex'});const cd=await waitFor(x=>x.type==='draftSelected');ok(cd.draft.provider==='codex','setProvider codex → draft codex');
   const cm=await (await fetch(base+'/api/choices?kind=model&c='+c,{headers:H})).json();ok(cm.items.some(i=>i.value==='fake-1'&&i.label==='Fake One'),'model Codex lấy từ `codex debug models`');

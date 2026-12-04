@@ -75,13 +75,15 @@ pub struct Config {
     pub lan: bool,
     pub max_concurrent_turns: usize,
     pub max_history_files: usize,
+    /// Mở app chưa chọn gì ⇒ vào thẳng draft của project này (id, tên, hoặc đường dẫn).
+    pub default_project: String,
     pub claude: ClaudeConfig,
     pub codex: CodexConfig,
     pub codex_biz: CodexConfig,
 }
 impl Default for Config {
     fn default() -> Self {
-        Self { passcode: String::new(), port: 39643, lan: false, max_concurrent_turns: 4, max_history_files: 1500, claude: ClaudeConfig::default(),
+        Self { passcode: String::new(), port: 39643, lan: false, max_concurrent_turns: 4, max_history_files: 1500, default_project: String::new(), claude: ClaudeConfig::default(),
             codex: CodexConfig::default(), codex_biz: codex_biz_default() }
     }
 }

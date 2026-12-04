@@ -76,6 +76,9 @@
       if(x.type==='draftSelected')curSid=null;
       if(x.type==='scm')lastScm=x.status||null;
       if(x.type==='accountSwitched'){pickAccount('\u2713 '+(x.message||''));return;}
+      // Message riêng của app (không có ở extension): chat.js không biết, bridge nuốt.
+      if(x.type==='sessionsChanged'){if(dOpen)fillDrawer();return;}
+      if(x.type==='workspaceAdded'||x.type==='projectAdded'){var cb=afterAdd;afterAdd=null;if(cb)cb(x);return;}
       inbound(x);
     };
     sse.onerror=function(){
@@ -171,7 +174,7 @@
       openSheet('Slash command',items,function(it){inbound({type:'insertText',text:it.value});});
     });
   }
-  function state(){return fetch('/api/sessions').then(function(r){return r.json();});}
+  function state(limit){return fetch('/api/sessions'+(limit?'?limit='+limit:'')).then(function(r){return r.json();});}
   function pickProject(){
     state().then(function(s){
       var byWs={}; for(var i=0;i<s.workspaces.length;i++)byWs[s.workspaces[i].id]=s.workspaces[i].name;
@@ -203,7 +206,7 @@
   }
   function sessionItems(list){
     return list.map(function(x){
-      return {label:x.title,description:x.projectName+' · '+x.provider+' · '+x.status+' · '+ago(x.updatedAt),
+      return {label:x.name||x.title,description:x.projectName+' · '+x.provider+' · '+x.status+' · '+ago(x.updatedAt),
               value:x.provider+'|'+x.nativeSessionId};
     });
   }
@@ -230,13 +233,18 @@
     // Ẩn hẳn sau khi trượt xong: scrim trong suốt vẫn ăn tap nếu để nguyên trong DOM.
     if(!open)dHide=setTimeout(function(){dHide=null;if(!dOpen)drawer.hidden=true;},220);
   }
+  function headBtn(text,title,fn){var b=document.createElement('button');b.className='sheet-x';b.textContent=text;b.title=title;b.onclick=fn;return b;}
   function drawerHead(){
     var head=document.createElement('div'); head.className='sheet-head';
     head.appendChild(document.createTextNode('History'));
-    var nu=document.createElement('button'); nu.className='sheet-x'; nu.textContent='+'; nu.title='New chat';
-    nu.onclick=function(){settle(false);POST({type:'newTab'});};
-    head.appendChild(nu); return head;
+    var tools=document.createElement('span'); tools.className='sheet-tools';
+    tools.appendChild(headBtn('\u27F3','Refresh history',function(){POST({type:'refreshHistory'});}));
+    tools.appendChild(headBtn('\uD83D\uDCC1','Projects',function(){settle(false);manageProjects();}));
+    tools.appendChild(headBtn('+','New chat',function(){settle(false);POST({type:'newTab'});}));
+    head.appendChild(tools); return head;
   }
+  /** Số dòng drawer xin server; "Show more" cộng thêm một trang. */
+  var dLimit=200;
   /**
    * MỌI session, không lọc theo project: trên điện thoại ngăn kéo này là cách duy nhất nhảy
    * ngang giữa các repo (không có cây bên trái), mà lọc theo project thì đúng cái đó bị chặn.
@@ -244,18 +252,30 @@
    */
   function fillDrawer(){
     if(!drawer)buildDrawer();
-    return state().then(function(s){
-      var items=sessionItems(s.sessions),rows=[];
+    return state(dLimit).then(function(s){
+      // Đang chạy gom lên đầu: đó là thứ cần nhảy tới nhất, và là chỗ duy nhất bấm Stop được từ xa.
+      var run=s.sessions.filter(function(x){return x.status==='running';}),rest=s.sessions.filter(function(x){return x.status!=='running';});
+      var items=sessionItems(run.concat(rest)),rows=[];
       var list=document.createElement('div'); list.className='sheet-list';
       if(!items.length){var e=document.createElement('div');e.className='sheet-empty';e.textContent='Nothing here yet.';list.appendChild(e);}
-      for(var i=0;i<items.length;i++)(function(it){
+      for(var i=0;i<items.length;i++)(function(it,x){
+        if(i===0&&run.length)list.appendChild(sectionHead('Running'));
+        if(i===run.length&&run.length)list.appendChild(sectionHead('Recent'));
+        var line=document.createElement('div'); line.className='sheet-line';
         var row=document.createElement('button'); row.className='sheet-row stacked'+(it.value===curSid?' on':'');
-        var main=document.createElement('span'); main.className='sheet-label'; main.textContent=it.label; row.appendChild(main);
+        var main=document.createElement('span'); main.className='sheet-label'; main.textContent=(x.status==='running'?'\u25CF ':'')+it.label; row.appendChild(main);
         var d=document.createElement('span'); d.className='sheet-desc'; d.textContent=it.description; row.appendChild(d);
         row.onclick=function(){settle(false);openPicked(it);};
-        rows.push({el:row,hay:(it.label+' '+(it.description||'')).toLowerCase()});
-        list.appendChild(row);
-      })(items[i]);
+        // Chuột phải trên desktop; trên điện thoại thì nút ⋯.
+        row.oncontextmenu=function(ev){ev.preventDefault();sessionActions(x);};
+        var more=document.createElement('button'); more.className='sheet-more'; more.textContent='\u22EF'; more.title='Actions';
+        more.onclick=function(){sessionActions(x);};
+        line.appendChild(row); line.appendChild(more);
+        rows.push({el:line,hay:(it.label+' '+(it.description||'')).toLowerCase()});
+        list.appendChild(line);
+      })(items[i],run.concat(rest)[i]);
+      if(s.total>dLimit){var m=document.createElement('button');m.className='sheet-row';m.textContent='Show more ('+(s.total-dLimit)+' older)\u2026';
+        m.onclick=function(){dLimit+=200;fillDrawer();};list.appendChild(m);}
       dBox.textContent='';
       dBox.appendChild(drawerHead());
       if(items.length>=FILTER_MIN)dBox.appendChild(filterBar(rows,list));
@@ -310,6 +330,91 @@
   document.addEventListener('touchcancel',onEnd,{passive:true});
 
   var IMG=/\.(png|jpe?g|gif|webp)$/i;
+  // ---------- thao tác session / project (riêng của app; extension làm ở cây bên trái) ----------
+  /** Lần thêm workspace/project vừa gửi xong thì làm gì tiếp — server báo lại bằng *Added. */
+  var afterAdd=null;
+  function sectionHead(t){var h=document.createElement('div');h.className='sheet-section';h.textContent=t;return h;}
+  /** Ô nhập một dòng trong sheet: `prompt()` của WKWebView cần UIDelegate mà wry chưa chắc có. */
+  function openInput(title,value,placeholder,onSubmit){
+    var s=document.getElementById('sheet'); if(!s)return;
+    s.textContent=''; s.hidden=false; sheet=s;
+    var box=document.createElement('div'); box.className='sheet-box';
+    var head=document.createElement('div'); head.className='sheet-head'; head.appendChild(document.createTextNode(title));
+    var x=document.createElement('button'); x.className='sheet-x'; x.textContent='\u2715'; x.onclick=closeSheet; head.appendChild(x); box.appendChild(head);
+    var wrap=document.createElement('form'); wrap.className='sheet-filter';
+    var input=document.createElement('input'); input.type='text'; input.className='sheet-input'; input.value=value||''; input.placeholder=placeholder||'';
+    input.setAttribute('autocapitalize','none'); input.setAttribute('autocorrect','off'); input.setAttribute('spellcheck','false');
+    var ok=document.createElement('button'); ok.type='submit'; ok.className='sheet-ok'; ok.textContent='OK';
+    wrap.onsubmit=function(ev){ev.preventDefault();var v=input.value;closeSheet();onSubmit(v);};
+    wrap.appendChild(input); wrap.appendChild(ok); box.appendChild(wrap); s.appendChild(box);
+    s.onclick=function(ev){if(ev.target===s)closeSheet();};
+    setTimeout(function(){try{input.focus();input.select();}catch(e){}},30);
+  }
+  function copyText(label,text){
+    try{ if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).then(function(){},function(){prompt(label,text);});return;} }catch(e){}
+    prompt(label,text);
+  }
+  function sessionActions(x){
+    var key=x.provider+'|'+x.nativeSessionId,items=[{label:'Open',value:'open'},{label:'Rename\u2026',value:'rename'}];
+    if(x.status==='running')items.push({label:'Stop',value:'stop'});
+    items.push({label:'Copy session ID',description:x.nativeSessionId.slice(0,13),value:'copy'});
+    openSheet(x.name||x.title,items,function(it){
+      if(it.value==='open'){settle(false);openPicked({value:key});}
+      else if(it.value==='rename')openInput('Rename chat (empty = first prompt)',x.name||x.title,'',function(v){POST({type:'renameSession',provider:x.provider,id:x.nativeSessionId,name:v});});
+      else if(it.value==='stop')POST({type:'stopSession',provider:x.provider,id:x.nativeSessionId});
+      else if(it.value==='copy')copyText('Session ID',x.nativeSessionId);
+    });
+  }
+  function manageProjects(){
+    state().then(function(s){
+      var byWs={}; for(var i=0;i<s.workspaces.length;i++)byWs[s.workspaces[i].id]=s.workspaces[i].name;
+      var items=[{label:'+ Add project\u2026',value:'__add__'},{label:'+ New workspace\u2026',value:'__ws__'}].concat(
+        s.projects.map(function(p){return {label:p.name,description:byWs[p.workspaceId]||'',value:p.id,p:p};}));
+      openSheet('Projects',items,function(it){
+        if(it.value==='__add__')addProject();
+        else if(it.value==='__ws__')openInput('New workspace','','MongTienHiep / EntroWork',function(v){if(v.trim())POST({type:'addWorkspace',name:v});});
+        else projectActions(it.p,byWs[it.p.workspaceId]||'');
+      });
+    });
+  }
+  function projectActions(p,wsName){
+    openSheet(p.name,[{label:'New Claude chat',value:'claude'},{label:'New Codex chat',value:'codex'},{label:'Reveal in Finder',value:'reveal'},
+      {label:'Rename workspace \u201C'+wsName+'\u201D\u2026',value:'rws'},{label:'Remove from Dev Hub\u2026',description:p.rootPath,value:'rm'}],function(it){
+      if(it.value==='claude'||it.value==='codex')POST({type:'openProject',projectId:p.id,provider:it.value});
+      else if(it.value==='reveal')POST({type:'revealProject',projectId:p.id});
+      else if(it.value==='rws')openInput('Rename workspace',wsName,'',function(v){if(v.trim())POST({type:'renameWorkspace',workspaceId:p.workspaceId,name:v});});
+      else if(it.value==='rm')openSheet('Remove '+p.name+'?',[{label:'Remove',description:'Claude/Codex history on disk is kept',value:'yes'},{label:'Cancel',value:'no'}],
+        function(c){if(c.value==='yes')POST({type:'removeProject',projectId:p.id});});
+    });
+  }
+  /** Gợi ý repo chưa đăng ký dưới ~/Projects; hoặc gõ đường dẫn. Sau đó chọn workspace. */
+  function addProject(){
+    choices('folders').then(function(items){
+      openSheet('Add project',[{label:'Type a path\u2026',value:'__path__'}].concat(items),function(it){
+        if(it.value==='__path__')openInput('Folder path','~/Projects/','~/Projects/my-repo',function(v){if(v.trim())pickWorkspace(v.trim());});
+        else pickWorkspace(it.value);
+      });
+    });
+  }
+  function pickWorkspace(path){
+    state().then(function(s){
+      var items=s.workspaces.map(function(w){return {label:w.name,value:w.id};}).concat([{label:'+ New workspace\u2026',value:'__ws__'}]);
+      var add=function(wsId){afterAdd=function(x){if(x.project)POST({type:'openProject',projectId:x.project.id});};POST({type:'addProject',workspaceId:wsId,path:path});};
+      openSheet('Workspace for '+path.split('/').pop(),items,function(it){
+        if(it.value!=='__ws__'){add(it.value);return;}
+        openInput('New workspace','','',function(v){if(!v.trim())return;afterAdd=function(x){if(x.workspace)add(x.workspace.id);};POST({type:'addWorkspace',name:v});});
+      });
+    });
+  }
+  /** Nhảy sang session đang chạy kế tiếp/trước đó (vòng). */
+  function cycleRunning(dir){
+    state().then(function(s){
+      var run=s.sessions.filter(function(x){return x.status==='running';}); if(!run.length)return;
+      var keys=run.map(function(x){return x.provider+'|'+x.nativeSessionId;}),i=keys.indexOf(curSid);
+      var next=keys[(i<0?(dir>0?0:keys.length-1):(i+dir+keys.length)%keys.length)];
+      if(next!==curSid)openPicked({value:next});
+    });
+  }
   function openPath(p){
     if(!IMG.test(p)){inbound({type:'error',message:'Opening files is a desktop thing — this is '+p});return;}
     window.open('/api/file?p='+encodeURIComponent(btoa(unescape(encodeURIComponent(p))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')),'_blank');
@@ -397,5 +502,10 @@
     if(e.key==='Enter'&&e.target&&e.target.id==='input')e.stopImmediatePropagation();
   },true);
   document.addEventListener('keydown',function(e){if(e.key!=='Escape')return;if(sheet)closeSheet();else if(dOpen)settle(false);});
+  // ⌘⇧] / ⌘⇧[ (Ctrl trên Linux): session đang chạy kế / trước.
+  document.addEventListener('keydown',function(e){
+    if(!(e.metaKey||e.ctrlKey)||!e.shiftKey)return;
+    if(e.code==='BracketRight'){e.preventDefault();cycleRunning(1);} else if(e.code==='BracketLeft'){e.preventDefault();cycleRunning(-1);}
+  });
   connect();
 })();
