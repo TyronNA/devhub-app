@@ -64,7 +64,14 @@ pub struct Store {
     index: HashMap<String, usize>,
     pub workspaces: WorkspacesFile,
     dirty: bool,
+    /// Chỉ usage/giờ sửa đổi: ghi gộp tối đa LAZY_SECS/lần. Một giờ bận ~1000 tin assistant, mỗi tin
+    /// một event usage ⇒ ghi lại cả file 3–4 MB gần như mỗi giây.
+    lazy: bool,
+    last_flush: std::time::Instant,
 }
+const LAZY_SECS: u64 = 15;
+#[derive(Serialize)]
+struct SessionsRef<'a> { version: u32, sessions: &'a [Session] }
 
 impl Store {
     pub fn open(data: &Path) -> Store {
@@ -79,7 +86,7 @@ impl Store {
         }
         let sessions: SessionsFile = std::fs::read(&sf).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let workspaces: WorkspacesFile = std::fs::read(&wf).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(WorkspacesFile { version: 1, ..Default::default() });
-        let mut s = Store { dir, sessions: vec![], index: HashMap::new(), workspaces, dirty: false };
+        let mut s = Store { dir, sessions: vec![], index: HashMap::new(), workspaces, dirty: false, lazy: false, last_flush: std::time::Instant::now() };
         for x in sessions.sessions { s.put(x); }
         s.dirty = false;
         s
@@ -92,6 +99,8 @@ impl Store {
     }
     pub fn get(&self, provider: &str, id: &str) -> Option<&Session> { self.index.get(&skey(provider, id)).map(|&i| &self.sessions[i]) }
     pub fn upsert(&mut self, x: Session) { self.put(x); }
+    /// Như upsert nhưng không ép ghi ngay — cho usage giữa lượt; mất khi crash thì chỉ mất số token.
+    pub fn upsert_lazy(&mut self, x: Session) { let was = self.dirty; self.put(x); self.dirty = was; self.lazy = true; }
     /// Tên rỗng = quay về tiêu đề lấy từ prompt đầu.
     pub fn rename(&mut self, provider: &str, id: &str, name: &str) -> Option<Session> {
         let &i = self.index.get(&skey(provider, id))?;
@@ -131,12 +140,13 @@ impl Store {
     pub fn project(&self, id: &str) -> Option<&Project> { self.workspaces.projects.iter().find(|p| p.id == id) }
     pub fn workspace(&self, id: &str) -> Option<&Workspace> { self.workspaces.workspaces.iter().find(|w| w.id == id) }
 
-    /// Ghi gộp: usage tới theo từng event, ghi 2 MB JSON mỗi event là phí. Hub gọi theo nhịp.
-    pub fn flush(&mut self) {
-        if !self.dirty { return; }
-        self.dirty = false;
-        let file = SessionsFile { version: 1, sessions: self.sessions.clone() };
-        match serde_json::to_vec(&file) {
+    /// Ghi gộp, hub gọi mỗi giây: thay đổi thật ghi ngay nhịp đó, usage thì đợi tới LAZY_SECS.
+    pub fn flush(&mut self) { if self.dirty || (self.lazy && self.last_flush.elapsed().as_secs() >= LAZY_SECS) { self.write(); } }
+    /// Tắt app: ghi luôn cả phần usage đang gộp.
+    pub fn flush_all(&mut self) { if self.dirty || self.lazy { self.write(); } }
+    fn write(&mut self) {
+        self.dirty = false; self.lazy = false; self.last_flush = std::time::Instant::now();
+        match serde_json::to_vec(&SessionsRef { version: 1, sessions: &self.sessions }) {
             Ok(b) => if let Err(e) = write_atomic(&self.dir.join("sessions.json"), &b) { self.dirty = true; eprintln!("devhub: ghi sessions.json lỗi: {e}"); },
             Err(e) => eprintln!("devhub: serialize sessions lỗi: {e}"),
         }
@@ -225,5 +235,25 @@ mod tests {
     fn session_giu_field_la() {
         let s: Session = serde_json::from_value(serde_json::json!({"provider":"claude","nativeSessionId":"a","workspaceId":"w","projectId":"p","cwd":"/","title":"t","status":"done","createdAt":1.5,"updatedAt":2,"name":"tay"})).unwrap();
         assert_eq!(serde_json::to_value(&s).unwrap()["name"], "tay");
+    }
+    #[test]
+    fn usage_ghi_gop_con_doi_status_ghi_ngay() {
+        let d = std::env::temp_dir().join(format!("devhub-store-{}", rand::random::<u32>()));
+        // Tạo sẵn file: thiếu thì `open` chép từ store thật của extension.
+        std::fs::create_dir_all(d.join("devhub")).unwrap();
+        std::fs::write(d.join("devhub/workspaces.json"), r#"{"version":1,"workspaces":[],"projects":[]}"#).unwrap();
+        let s0: Session = serde_json::from_value(serde_json::json!({"provider":"claude","nativeSessionId":"a","workspaceId":"w","projectId":"p","cwd":"/","title":"t","status":"running","createdAt":1,"updatedAt":1})).unwrap();
+        std::fs::write(d.join("devhub/sessions.json"), serde_json::to_vec(&serde_json::json!({"version":1,"sessions":[s0]})).unwrap()).unwrap();
+        let read = || std::fs::read_to_string(d.join("devhub/sessions.json")).unwrap();
+        let mut st = Store::open(&d);
+        let mut x = st.get("claude", "a").cloned().unwrap(); x.usage = Some(serde_json::json!({"inputTokens":7}));
+        st.upsert_lazy(x.clone()); st.flush();
+        assert!(!read().contains("inputTokens"), "usage giữa lượt không ghi ngay");
+        x.status = "done".into(); st.upsert(x); st.flush();
+        let t = read(); assert!(t.contains("\"done\"") && t.contains("inputTokens"), "đổi status ghi ngay, kéo theo usage đang gộp");
+        let mut y = st.get("claude", "a").cloned().unwrap(); y.usage = Some(serde_json::json!({"inputTokens":99}));
+        st.upsert_lazy(y); st.flush_all();
+        assert!(read().contains("99"), "tắt app ghi hết phần gộp");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

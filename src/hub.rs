@@ -278,7 +278,7 @@ impl Hub {
                     for id in self.perms.keys().cloned().collect::<Vec<_>>() { self.settle(&id, false, None, false, None); }
                     for p in self.procs.values() { p.close(); }
                     for t in self.cturns.values() { if let Some(pid) = t.pid { tokio::spawn(crate::claude::process::kill_tree(pid)); } }
-                    self.store.flush();
+                    self.store.flush_all();
                     let _ = reply.send(());
                 }
             }
@@ -479,7 +479,7 @@ impl Hub {
                 let ty = event["type"].as_str().unwrap_or("").to_string();
                 // Bấm dừng = kill ⇒ "exited by signal" là hệ quả, không phải lỗi để báo.
                 if cancelled && ty == "error" { return; }
-                if ty == "usage" { if let Some(mut s) = self.store.get(&p, &sid).cloned() { s.usage = Some(merge_usage(s.usage.as_ref(), &event["usage"])); s.updated_at = now_ms(); self.store.upsert(s.clone()); for v in self.viewers(&p, &sid) { if let Some(c) = self.clients.get_mut(&v) { c.session = Some(s.clone()); } self.post(&v, json!({"type":"sessionUpdated","session":s})); } } }
+                if ty == "usage" { if let Some(mut s) = self.store.get(&p, &sid).cloned() { s.usage = Some(merge_usage(s.usage.as_ref(), &event["usage"])); s.updated_at = now_ms(); self.store.upsert_lazy(s.clone()); for v in self.viewers(&p, &sid) { if let Some(c) = self.clients.get_mut(&v) { c.session = Some(s.clone()); } self.post(&v, json!({"type":"sessionUpdated","session":s})); } } }
                 if ty == "error" { self.saw_error.insert(skey(&p, &sid)); }
                 self.emit(&p, &sid, event);
             }
@@ -500,7 +500,7 @@ impl Hub {
             ProcMsg::Event { key, event, in_turn } => {
                 let k = skey("claude", &key); let t = event["type"].as_str().unwrap_or("").to_string();
                 if in_turn && self.active.contains(&k) {
-                    if t == "usage" { if let Some(mut s) = self.store.get("claude", &key).cloned() { s.usage = Some(merge_usage(s.usage.as_ref(), &event["usage"])); s.updated_at = now_ms(); self.store.upsert(s.clone()); for v in self.viewers("claude", &key) { if let Some(c) = self.clients.get_mut(&v) { c.session = Some(s.clone()); } } } }
+                    if t == "usage" { if let Some(mut s) = self.store.get("claude", &key).cloned() { s.usage = Some(merge_usage(s.usage.as_ref(), &event["usage"])); s.updated_at = now_ms(); self.store.upsert_lazy(s.clone()); for v in self.viewers("claude", &key) { if let Some(c) = self.clients.get_mut(&v) { c.session = Some(s.clone()); } } } }
                     if t == "error" { self.saw_error.insert(k.clone()); }
                     self.emit("claude", &key, event);
                     return;
