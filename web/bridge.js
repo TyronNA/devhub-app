@@ -351,8 +351,9 @@
       if(tIs('ports')&&!tPorts)loadPorts(); if(tIs('agents')&&!tAgents)loadAgents();}).catch(function(){});
   }
   function tRow(depth,opts){
-    var r=document.createElement('div'); r.className='tree-row'+(opts.cls?' '+opts.cls:''); r.style.paddingLeft=(6+depth*14)+'px';
-    var tw=document.createElement('span'); tw.className='tree-tw'; tw.textContent=opts.twisty===undefined?'':(opts.twisty?'\u25BE':'\u25B8'); r.appendChild(tw);
+    var r=document.createElement('div'); r.className='tree-row'+(opts.cls?' '+opts.cls:''); r.style.paddingLeft=(6+depth*20)+'px';
+    // Dòng lá (chat, cổng, bot) không giữ chỗ mũi tên: icon đứng đúng chỗ mũi tên của cấp con, như cây VS Code.
+    if(!opts.leaf){var tw=document.createElement('span'); tw.className='tree-tw'; tw.textContent=opts.twisty===undefined?'':(opts.twisty?'\u25BE':'\u25B8'); r.appendChild(tw);}
     if(opts.icon){var ic=document.createElement('span'); ic.className='tree-ic'; ic.textContent=opts.icon; if(opts.color)ic.style.color=opts.color; r.appendChild(ic);}
     var l=document.createElement('span'); l.className='tree-label'; l.textContent=opts.label; r.appendChild(l);
     if(opts.badge){var b=document.createElement('span'); b.className='tree-badge'; b.textContent=opts.badge; r.appendChild(b);}
@@ -365,7 +366,7 @@
   }
   function sessRow(x,depth,withProject){
     var k=x.provider+'|'+x.nativeSessionId,st=x.status==='running'?'\u23F3 ':x.status==='failed'?'\u26A0 ':x.status==='cancelled'?'\u23F9 ':'';
-    var r=tRow(depth,{cls:'tree-s'+(k===curSid?' on':''),icon:x.provider==='claude'?'\u2733':'\u25CE',color:x.provider==='claude'?'#d97757':'',
+    var r=tRow(depth,{leaf:true,cls:'tree-s'+(k===curSid?' on':''),icon:x.provider==='claude'?'\u2733':'\u25CE',color:x.provider==='claude'?'#d97757':'',
       label:st+(x.name||x.title),badge:withProject?x.projectName:'',title:(x.name||x.title)+'\n'+x.projectName+' \u00B7 '+x.provider+' \u00B7 '+x.status+' \u00B7 '+ago(x.updatedAt),
       onClick:function(){openPicked({value:k});},onMenu:function(){sessionActions(x);}});
     // Dừng một chạm ngay trên dòng: qua menu ⋯ là hai bước cho việc cần làm gấp nhất.
@@ -410,11 +411,11 @@
       list.appendChild(tRow(0,{twisty:tIs('ports'),icon:'\uD83D\uDD0C',label:'Ports',badge:tPorts?String(tPorts.reduce(function(a,g){return a+g.procs.reduce(function(b,p){return b+p.ports.length;},0);},0)):'',onClick:function(){tToggle('ports');}}));
       if(tIs('ports')&&tPorts)tPorts.forEach(function(g){g.procs.forEach(function(p){p.ports.forEach(function(port){
         var it={port:port,proc:p,pinned:g.pinned};
-        list.appendChild(tRow(1,{icon:g.pinned?'\uD83D\uDCCC':'',label:':'+port+'  '+p.command,badge:(g.pinned?p.group:g.name)||'',title:p.cwd||'',onClick:function(){portActions(it);},onMenu:function(){portActions(it);}}));
+        list.appendChild(tRow(1,{leaf:true,icon:g.pinned?'\uD83D\uDCCC':'',label:':'+port+'  '+p.command,badge:(g.pinned?p.group:g.name)||'',title:p.cwd||'',onClick:function(){portActions(it);},onMenu:function(){portActions(it);}}));
       });});});
       list.appendChild(tRow(0,{twisty:tIs('agents'),icon:'\uD83E\uDD16',label:'Agents',badge:tAgents?String(tAgents.length):'',onClick:function(){tToggle('agents');}}));
       if(tIs('agents')&&tAgents)tAgents.forEach(function(a){
-        list.appendChild(tRow(1,{icon:a.running?'\u25CF':'\u25CB',color:a.running?'#4ec9b0':'',label:a.name,badge:a.detail||'',onClick:function(){agentMenu(a);},onMenu:function(){agentMenu(a);}}));
+        list.appendChild(tRow(1,{leaf:true,icon:a.running?'\u25CF':'\u25CB',color:a.running?'#4ec9b0':'',label:a.name,badge:a.detail||'',onClick:function(){agentMenu(a);},onMenu:function(){agentMenu(a);}}));
       });
       list.appendChild(tRow(0,{icon:cliDrifts.length?'\u2699\u2191':'\u2699',label:'VPN, 2FA, updates\u2026',cls:'tree-act',onClick:function(){pickMore();}}));
       list.appendChild(tRow(0,{icon:'+',color:'#4ec9b0',label:'New chat\u2026',cls:'tree-act',onClick:function(){POST({type:'newTab'});}}));

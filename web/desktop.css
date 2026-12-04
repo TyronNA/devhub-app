@@ -33,3 +33,5 @@ body.docked .drawer-box .sheet-section{padding:6px 14px 2px;font-size:11px}
 .tree-ws .tree-ic{position:relative;flex:0 0 15px;width:15px;height:11px;margin:2px 3px 0 1px;font-size:0;border:1.6px solid currentColor;border-radius:2px;box-sizing:border-box}
 .tree-ws .tree-ic::before{content:"";position:absolute;left:-1.6px;top:-4px;width:6px;height:3px;border:1.6px solid currentColor;border-bottom:0;border-radius:2px 2px 0 0}
 .tree-stop{flex:0 0 auto;background:none;border:0;color:#f14c4c;font-size:11px;padding:0 4px;cursor:pointer}
+.tree-s .tree-ic{width:20px;flex-basis:20px;font-size:17px;line-height:1;font-variant-emoji:text}
+.tree-row{gap:6px}
