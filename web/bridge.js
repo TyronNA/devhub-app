@@ -80,6 +80,7 @@
       if(x.type==='sessionsChanged'){if(dOpen)fillDrawer();return;}
       if(x.type==='portsChanged'){pickPorts();return;}
       if(x.type==='portKilled'){portKilled(x);return;}
+      if(x.type==='agentDone'){agentDone(x);return;}
       if(x.type==='workspaceAdded'||x.type==='projectAdded'){var cb=afterAdd;afterAdd=null;if(cb)cb(x);return;}
       inbound(x);
     };
@@ -243,6 +244,7 @@
     tools.appendChild(headBtn('\u27F3','Refresh history',function(){POST({type:'refreshHistory'});}));
     tools.appendChild(headBtn('\uD83D\uDCC1','Projects',function(){settle(false);manageProjects();}));
     tools.appendChild(headBtn('\uD83D\uDD0C','Ports',function(){settle(false);pickPorts();}));
+    tools.appendChild(headBtn('\uD83E\uDD16','Agents',function(){settle(false);pickAgents();}));
     tools.appendChild(headBtn('+','New chat',function(){settle(false);POST({type:'newTab'});}));
     head.appendChild(tools); return head;
   }
@@ -437,6 +439,47 @@
     if(!x.alive){pickPorts('\u2713 :'+x.port+' killed');return;}
     openSheet('pid '+x.pid+' still running after SIGTERM',[{label:'Force kill',value:'yes'},{label:'Leave it',value:'no'}],
       function(k){if(k.value==='yes')POST({type:'killPort',pid:x.pid,port:x.port,force:true});});
+  }
+  /** Bot terminal: status chạy lệnh `status` của từng bot (song song, tối đa 8 s) nên mở chậm hơn Ports. */
+  function pickAgents(note){
+    fetch('/api/agents').then(function(r){return r.json();}).then(function(d){
+      var items=(d.agents||[]).map(function(a){return {label:(a.running?'\u25CF ':'\u25CB ')+a.name,description:a.detail,agent:a};});
+      openSheet('Agents',items,function(it){agentMenu(it.agent);},false,note||(items.length?'':'Add bots under "agents" in config.json.'));
+    }).catch(function(){inbound({type:'error',message:'Could not read agents.'});});
+  }
+  function agentMenu(a){
+    var items=[];
+    if(a.kind!=='http')items.push({label:'Threads',value:'threads'});
+    items.push(a.running?{label:'Stop\u2026',value:'stop'}:{label:'Start',value:'start'});
+    if(a.running)items.push({label:'Restart\u2026',value:'restart'});
+    items.push({label:'Logs',description:'last 3 s of output',value:'logs'});
+    openSheet(a.name+' \u00B7 '+a.detail,items,function(c){
+      if(c.value==='threads'){agentThreads(a,30);return;}
+      // Stop/restart cắt ngang bot đang trả lời người khác ⇒ hỏi lại; start thì không hại gì.
+      if(c.value==='stop'||c.value==='restart'){openSheet(c.label.replace('\u2026','')+' '+a.name+'?',[{label:c.label.replace('\u2026',''),description:a.cwd,value:'yes'},{label:'Cancel',value:'no'}],
+        function(k){if(k.value==='yes')POST({type:'agentAction',name:a.name,verb:c.value});});return;}
+      POST({type:'agentAction',name:a.name,verb:c.value});
+    });
+  }
+  function agentDone(x){
+    if(x.verb==='logs'){
+      var ls=(x.output||'').split('\n').filter(function(l){return l.trim();}).reverse();
+      openSheet('Logs \u00B7 '+x.name+' (newest first)',ls.map(function(l){return {label:l};}),function(){},true,ls.length?'':'(no output)');
+      return;
+    }
+    var st=x.status||{};
+    pickAgents((x.ok?'\u2713 ':'\u2717 ')+x.name+' '+x.verb+(x.ok?'':' failed')+' \u2014 '+(st.detail||'')+(x.ok||!x.output?'':'\n'+x.output.split('\n').slice(-3).join('\n')));
+  }
+  function agentThreads(a,limit){
+    fetch('/api/agents/threads?name='+encodeURIComponent(a.name)+'&limit='+(limit+1)).then(function(r){return r.json();}).then(function(d){
+      var names=d.names||{},nm=function(v){return v?(names[v]||v):'';},rows=d.threads||[];
+      var items=rows.slice(0,limit).map(function(t){
+        var bits=[nm(t.channel),nm(t.user),t.at?new Date(t.at).toLocaleString():''].filter(function(b){return b;});
+        return {label:t.title,description:bits.join(' \u00B7 '),id:t.id};
+      });
+      if(rows.length>limit)items.push({label:'Show more\u2026',more:true});
+      openSheet(a.name+' \u00B7 threads',items,function(it){if(it.more)agentThreads(a,limit+30);else copyText('Thread id',it.id);},false,d.error||(rows.length?'Tap a thread to copy its id.':''));
+    }).catch(function(){inbound({type:'error',message:'Could not read threads.'});});
   }
   /** Nhảy sang session đang chạy kế tiếp/trước đó (vòng). */
   function cycleRunning(dir){

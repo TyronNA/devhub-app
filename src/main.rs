@@ -4,6 +4,7 @@ mod config;
 mod hub;
 mod ports;
 mod git;
+mod agents;
 mod server;
 mod store;
 mod window;

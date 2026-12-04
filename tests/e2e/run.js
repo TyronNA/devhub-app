@@ -6,7 +6,11 @@ const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'devhub-e2e-'));const data=path.j
 fs.mkdirSync(path.join(data,'devhub'),{recursive:true});fs.mkdirSync(proj);fs.mkdirSync(path.join(tmp,'claude'));
 const fake=path.join(__dirname,'fake-claude.js');const log=path.join(tmp,'fake.log');
 const fakeCodex=path.join(__dirname,'fake-codex.js');const clog=path.join(tmp,'fake-codex.log');const chome=path.join(tmp,'codex');fs.mkdirSync(chome);
-fs.writeFileSync(path.join(data,'config.json'),JSON.stringify({passcode:'1234',port:0,defaultProject:'proj',claude:{executable:fake,model:'',effort:'',appendSystemPrompt:'',autoCompact:''},
+const bot=path.join(tmp,'bot');fs.mkdirSync(bot);
+require('child_process').execFileSync('sqlite3',[path.join(bot,'bot.db'),"create table threads(thread_ts text,summary text,channel text,last_active_at real);insert into threads values('1.1','old one','C1',1700000000),('2.2','','C2',1700000500);create table messages(thread_ts text,role text,text text);insert into messages values('2.2','user','{\"command\": \"review PR 9\", \"x\": 1}');"]);
+fs.writeFileSync(path.join(bot,'bak-0.db'),'');
+const agents=[{name:'bot',cwd:bot,status:'cat state 2>/dev/null || echo not running',start:'echo "running (pid=1)" > state',stop:'rm -f state',logs:'echo line1; echo line2; exec sleep 30'}];
+fs.writeFileSync(path.join(data,'config.json'),JSON.stringify({passcode:'1234',port:0,defaultProject:'proj',agents,agentNames:{C2:'#general'},claude:{executable:fake,model:'',effort:'',appendSystemPrompt:'',autoCompact:''},
   codex:{executable:fakeCodex,home:chome,sandbox:'workspace-write',writableRoots:['~/x','rel'],model:'',effort:''},codexBiz:{executable:fakeCodex,home:path.join(tmp,'codex-biz')}}));
 fs.writeFileSync(path.join(data,'devhub','workspaces.json'),JSON.stringify({version:1,workspaces:[{id:'w1',name:'W',createdAt:1,updatedAt:1}],projects:[{id:'p1',workspaceId:'w1',name:'proj',rootPath:proj,createdAt:1,updatedAt:1}]}));
 fs.writeFileSync(path.join(data,'devhub','sessions.json'),JSON.stringify({version:1,sessions:[]}));
@@ -96,6 +100,16 @@ function take(){msgs.length=0;}
   const scm=await waitFor(x=>x.type==='scm'&&x.status&&x.status.branch);
   ok(scm.status.branch==='main'&&scm.status.files===2&&scm.status.added===2&&scm.status.removed===1&&scm.status.untracked===1,'repo bẩn → chip: main, 2 file, +2 −1, 1 untracked');
   ok(scm.status.changes.some(c=>c.path==='tệp mới.txt'&&c.untracked),'tên file tiếng Việt không bị escape');
+  // ---------- agents ----------
+  let ag=await (await fetch(base+'/api/agents',{headers:H})).json();ok(ag.agents.length===1&&ag.agents[0].running===false&&ag.agents[0].detail==='not running','/api/agents: bot dừng');
+  take();await post({type:'agentAction',name:'bot',verb:'start'});let ad=await waitFor(x=>x.type==='agentDone');
+  ok(ad.ok&&ad.status.running&&/pid=1/.test(ad.status.detail),'agentAction start → status running');
+  take();await post({type:'agentAction',name:'bot',verb:'logs'});ad=await waitFor(x=>x.type==='agentDone',10000);
+  ok(ad.verb==='logs'&&ad.output==='line1\nline2','logs kiểu tail -f: chụp rồi cắt, process không treo');
+  take();await post({type:'agentAction',name:'bot',verb:'restart'});ad=await waitFor(x=>x.type==='agentDone');ok(ad.ok&&ad.verb==='stop+start'&&ad.status.running,'restart = stop rồi start');
+  take();await post({type:'agentAction',name:'nope',verb:'start'});ok(!!await waitFor(x=>x.type==='error'&&/Unknown agent/.test(x.message)),'tên lạ → từ chối (lệnh chỉ lấy từ config)');
+  const th=await (await fetch(base+'/api/agents/threads?name=bot&limit=5',{headers:H})).json();
+  ok(th.threads.length===2&&th.threads[0].id==='2.2'&&th.threads[0].title==='review PR 9'&&th.threads[0].at===1700000500000&&th.threads[1].title==='old one'&&th.names.C2==='#general','threads: đúng DB (không vớ bak-0.db), sort mới nhất, title từ message JSON');
   // ---------- ports ----------
   const net=require('net');const lsrv=net.createServer();await new Promise(r=>lsrv.listen(0,'127.0.0.1',r));const lport=lsrv.address().port;
   const pg=await (await fetch(base+'/api/ports',{headers:H})).json();const mine=pg.groups.flatMap(g=>g.procs).find(p=>p.pid===process.pid);

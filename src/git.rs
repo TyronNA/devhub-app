@@ -41,8 +41,10 @@ pub fn summarize(b: Branch, mut tracked: Vec<(String, i64, i64)>) -> Value {
     json!({"branch":b.branch,"upstream":b.upstream,"ahead":b.ahead,"behind":b.behind,"files":files,"untracked":b.untracked.len(),"added":added,"removed":removed,"changes":changes})
 }
 fn git(root: &str, args: &[&str]) -> Option<String> {
-    let o = std::process::Command::new("git").arg("-C").arg(root).args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()?;
-    o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
+    let mut c = std::process::Command::new("git"); c.arg("-C").arg(root).args(args);
+    // Repo cỡ mộng mất ~0,4 s; 15 s là chỉ để không treo vĩnh viễn khi macOS giữ `open()` chờ quyền.
+    let (out, ok, _) = crate::agents::run(c, std::time::Duration::from_secs(15), false);
+    ok.then_some(out)
 }
 /// None = không phải repo (chip ẩn hẳn). Repo chưa có commit: `diff HEAD` lỗi, branch + untracked vẫn đúng.
 pub fn read(root: &str) -> Option<Value> {

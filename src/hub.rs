@@ -27,6 +27,8 @@ pub enum Cmd {
     Msg { client: String, body: Value, reply: oneshot::Sender<bool> },
     Sessions { limit: usize, reply: oneshot::Sender<Value> },
     Ports { reply: oneshot::Sender<Value> },
+    Agents { reply: oneshot::Sender<Value> },
+    AgentThreads { name: String, limit: usize, offset: usize, reply: oneshot::Sender<Value> },
     /// Kết quả việc chạy nền (kill cổng…) gửi về đúng client.
     Post { client: String, msg: Value },
     Choices { client: String, kind: String, reply: oneshot::Sender<Value> },
@@ -200,6 +202,24 @@ impl Hub {
                 Cmd::Ports { reply } => {
                     let (projects, pins) = (self.store.workspaces.projects.clone(), self.pins.clone());
                     tokio::task::spawn_blocking(move || { let _ = reply.send(json!({"groups":crate::ports::group(&crate::ports::scan(), &projects, &pins)})); });
+                }
+                Cmd::Agents { reply } => {
+                    let list = self.cfg.agents.clone();
+                    tokio::task::spawn_blocking(move || { let _ = reply.send(json!({"agents":crate::agents::statuses(&list)})); });
+                }
+                Cmd::AgentThreads { name, limit, offset, reply } => {
+                    let (spec, names) = (self.cfg.agents.iter().find(|a| a.name == name).cloned(), self.cfg.agent_names.clone());
+                    let cwd = spec.as_ref().map(|a| a.cwd.clone()).unwrap_or_default();
+                    let job = tokio::task::spawn_blocking(move || spec.map(|a| crate::agents::threads(&a, limit, offset)).unwrap_or_default());
+                    // `read_dir` trong ~/Documents chạy NGAY trong process này: TCC giữ syscall tới khi có người bấm
+                    // hộp thoại quyền, không kill được ⇒ chỉ có thể thôi chờ và nói lý do.
+                    tokio::spawn(async move {
+                        let v = match tokio::time::timeout(std::time::Duration::from_secs(10), job).await {
+                            Ok(Ok(t)) => json!({"threads":t,"names":names}),
+                            _ => json!({"threads":[],"names":names,"error":crate::agents::blocked_hint(&cwd)}),
+                        };
+                        let _ = reply.send(v);
+                    });
                 }
                 Cmd::Post { client, msg } => self.post(&client, msg),
                 Cmd::Choices { client, kind, reply } => { let _ = reply.send(self.choices(&client, &kind)); }
@@ -776,6 +796,25 @@ impl Hub {
                 let mut v: Vec<u16> = self.pins.iter().copied().collect(); v.sort();
                 let _ = crate::store::write_atomic(&self.data.join("devhub").join("ports.json"), serde_json::to_string(&v).unwrap_or_default().as_bytes());
                 self.post(client, json!({"type":"portsChanged"}));
+            }
+            "agentAction" => {
+                let Some(spec) = m["name"].as_str().and_then(|n| self.cfg.agents.iter().find(|a| a.name == n)).cloned() else { return Err("Unknown agent.".into()) };
+                let verbs: &[&str] = match m["verb"].as_str() { Some("start") => &["start"], Some("stop") => &["stop"], Some("restart") => &["stop", "start"], Some("logs") => &["logs"], _ => return Ok(()) };
+                let (tx, client, logs) = (self.tx.clone(), client.to_string(), verbs == ["logs"]);
+                tokio::task::spawn_blocking(move || {
+                    let mut text = String::new(); let mut ok = true;
+                    for v in verbs {
+                        // `logs` thường là `tail -f`: chụp 3 s rồi cắt, lấy đuôi.
+                        let (out, good, timed) = crate::agents::run_sh(&spec.cmd(v), &spec.dir(), std::time::Duration::from_secs(if logs { 3 } else { 32 }));
+                        if !logs && (!good || timed) { ok = false; }
+                        text.push_str(&out);
+                        if !ok { break; }
+                    }
+                    let lines: Vec<&str> = text.lines().collect();
+                    let tail = lines[lines.len().saturating_sub(if logs { 200 } else { 20 })..].join("\n");
+                    let msg = json!({"type":"agentDone","name":spec.name,"verb":verbs.join("+"),"ok":ok,"output":tail,"status":crate::agents::status(&spec)});
+                    let _ = tx.send(Cmd::Post { client, msg });
+                });
             }
             "killPort" => {
                 let (Some(pid), Some(port)) = (m["pid"].as_u64().filter(|p| *p > 1 && *p < u32::MAX as u64), m["port"].as_u64().filter(|p| *p > 0 && *p < 65536)) else { return Ok(()) };

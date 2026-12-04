@@ -37,6 +37,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+  <key>NSDocumentsFolderUsageDescription</key><string>Agents and projects you registered live here; Dev Hub runs their CLIs, git and bot status commands.</string>
+  <key>NSDesktopFolderUsageDescription</key><string>Agents and projects you registered live here; Dev Hub runs their CLIs, git and bot status commands.</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>Agents and projects you registered live here; Dev Hub runs their CLIs, git and bot status commands.</string>
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict></plist>
 PLIST

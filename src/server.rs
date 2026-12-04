@@ -99,6 +99,8 @@ pub fn router(st: Arc<AppState>) -> Router {
         .route("/api/file", get(file))
         .route("/api/sessions", get(sessions))
         .route("/api/ports", get(ports))
+        .route("/api/agents", get(agents))
+        .route("/api/agents/threads", get(agent_threads))
         .route("/api/choices", get(choices))
         .route("/api/msg", post(msg))
         .layer(DefaultBodyLimit::max(MAX_BODY))
@@ -205,6 +207,17 @@ async fn sessions(State(st): State<Arc<AppState>>, h: HeaderMap, Query(q): Query
 async fn ports(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
     if !st.authed(&h) { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad or missing token."); }
     match ask(&st, |reply| Cmd::Ports { reply }).await { Some(v) => ([(header::CACHE_CONTROL, "no-store")], Json(v)).into_response(), None => text(StatusCode::SERVICE_UNAVAILABLE, "hub down") }
+}
+async fn agents(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
+    if !st.authed(&h) { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad or missing token."); }
+    match ask(&st, |reply| Cmd::Agents { reply }).await { Some(v) => ([(header::CACHE_CONTROL, "no-store")], Json(v)).into_response(), None => text(StatusCode::SERVICE_UNAVAILABLE, "hub down") }
+}
+async fn agent_threads(State(st): State<Arc<AppState>>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
+    if !st.authed(&h) { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad or missing token."); }
+    let name = q.get("name").cloned().unwrap_or_default();
+    let n = |k: &str, d: usize| q.get(k).and_then(|v| v.parse::<usize>().ok()).unwrap_or(d);
+    let (limit, offset) = (n("limit", 30).clamp(1, 500), n("offset", 0).min(100_000));
+    match ask(&st, |reply| Cmd::AgentThreads { name, limit, offset, reply }).await { Some(v) => ([(header::CACHE_CONTROL, "no-store")], Json(v)).into_response(), None => text(StatusCode::SERVICE_UNAVAILABLE, "hub down") }
 }
 async fn choices(State(st): State<Arc<AppState>>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
     if !st.authed(&h) { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad or missing token."); }
