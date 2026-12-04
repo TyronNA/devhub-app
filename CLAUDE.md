@@ -1,0 +1,32 @@
+# CLAUDE.md
+
+Dev Hub as a standalone Rust app (`~/Applications/Dev Hub.app`): one binary = HTTP server speaking
+the chat protocol + a native `tao`/`wry` window loading that page. The phone opens the same page on
+port **39643**. It replaced the VS Code extension `~/Projects/devhub-vscode` (retired 2026-12-04,
+port 39642). `README.md` maps every file — read it first. Shipping → skill `release`.
+
+## Commands
+
+```bash
+cargo build && cargo test                     # debug build + unit tests in src/**
+node tests/e2e/run.js target/debug/devhub     # real binary + fake claude/codex over HTTP
+```
+
+## Traps
+
+- Chats here are usually child processes of the running app: quitting/restarting it kills the session.
+- `web/*` is `include_str!`'d: a CSS/JS change needs a rebuild + app restart, not a page reload.
+- `~/Library/Application Support/devhub/devhub/{workspaces,sessions}.json` are held in memory by the
+  running app — edits to the files get overwritten. Change projects through the app or `/api/msg`
+  (cookie `devhub_mobile` = contents of `devhub/mobile-token`).
+- `web/chat.js` has diverged from the extension's copy; `bridge.js` fakes the VS Code webview API.
+- `chat.js` runs on old iOS WebKit (no RegExp lookbehind); DOM via `createElement` only, never `innerHTML`.
+- Mobile/iOS layout is unverified on a real device unless the owner confirms — say so.
+- A Claude permission request must always be answered (deny on close/timeout) — the CLI blocks on it.
+- Other agent sessions share this working tree: re-check `git status` before committing.
+
+## Conventions
+
+- Dense code style; comments in Vietnamese, non-obvious why only. Match it.
+- Commit subjects: capitalised English sentence, no version prefix.
+- Remote `git@github.com:TyronNA/devhub-app.git` (personal account TyronNA).
