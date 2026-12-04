@@ -196,8 +196,9 @@ async fn stream_route(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response
     let s: std::pin::Pin<Box<dyn Stream<Item = Result<Event, Infallible>> + Send>> = Box::pin(stream::unfold((rx, Gone(st.hub.clone(), id)), |(mut rx, g): (UnboundedReceiver<String>, Gone)| async move {
         rx.recv().await.map(|m| (Ok(Event::default().data(m)), (rx, g)))
     }));
-    // Ping giữ ống mở qua proxy và cho client biết server còn sống.
-    let mut r = Sse::new(s).keep_alive(KeepAlive::new().interval(std::time::Duration::from_secs(25)).text("ping")).into_response();
+    // Ping giữ ống mở qua proxy. Là message thật chứ không phải comment: comment không tới `onmessage`,
+    // mà iOS mở lại Safari sau khoá màn hình thì ống chết vẫn báo OPEN — bridge chỉ biết qua việc ping ngừng tới.
+    let mut r = Sse::new(s).keep_alive(KeepAlive::new().interval(std::time::Duration::from_secs(25)).event(Event::default().data(r#"{"type":"ping"}"#))).into_response();
     r.headers_mut().insert(header::CACHE_CONTROL, "no-store, no-transform".parse().unwrap());
     r.headers_mut().insert("x-accel-buffering", "no".parse().unwrap());
     r

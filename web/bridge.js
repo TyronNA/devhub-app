@@ -28,6 +28,24 @@
       .catch(function(){clientId=null;outbox.push(msg);connect();});
   }
   function flush(){var q=outbox;outbox=[];for(var i=0;i<q.length;i++)POST(q[i]);}
+  /**
+   * Ống SSE chết mà không báo: iOS khoá màn hình/chuyển app là cắt socket, quay lại EventSource vẫn
+   * OPEN. Lúc đó tin gửi đi vẫn TỚI server và chạy, nhưng phản hồi đổ vào ống chết ⇒ trông như "chưa
+   * gửi" tới khi mở lại thread. Server ping 25 s/lần khi rảnh ⇒ 70 s im lặng là chết; trang vừa hiện
+   * lại sau >10 s ẩn thì nối lại luôn, không chờ.
+   */
+  var lastIn=0,hiddenAt=0,DEAD_MS=70000;
+  function revive(){clientId=null;connect();}
+  setInterval(function(){if(sse&&!document.hidden&&Date.now()-lastIn>DEAD_MS)revive();},15000);
+  // Chỉ màn cảm ứng: cửa sổ desktop ẩn (⌘H) rồi hiện lại không làm chết ống, mà nối lại thì
+  // bước khôi phục mở lại session cũ — đang soạn chat mới là bị kéo đi.
+  document.addEventListener('visibilitychange',function(){
+    if(isDesk())return;
+    if(document.hidden){hiddenAt=Date.now();return;}
+    if(hiddenAt&&Date.now()-hiddenAt>10000)revive(); hiddenAt=0;
+  });
+  window.addEventListener('pageshow',function(e){if(e.persisted&&!isDesk())revive();});
+  window.addEventListener('online',revive);
   function doneRestoring(){if(restoring)clearTimeout(restoring);restoring=null;restorePhase='';restoreProjectId=null;flush();}
   function rememberSession(session,project){
     if(project&&project.id)lastProjectId=project.id;
@@ -38,9 +56,11 @@
 
   function connect(){
     if(sse){try{sse.close();}catch(e){}}
-    sse=new EventSource('/api/stream');
+    sse=new EventSource('/api/stream'); lastIn=Date.now();
     sse.onmessage=function(ev){
+      lastIn=Date.now();
       var x; try{x=JSON.parse(ev.data);}catch(e){return;}
+      if(x.type==='ping')return;
       if(x.type==='hello'){
         // Server đã lên bản khác mà trang vẫn chạy JS cũ (PWA chỉ nối lại SSE): nạp lại, một lần mỗi bản.
         var mine='';try{var meta=document.querySelector('meta[name="devhub-build"]');mine=meta?meta.getAttribute('content'):'';}catch(e){}
