@@ -219,12 +219,10 @@ impl Hub {
                     let _ = reply.send(id);
                 }
                 Cmd::Running { reply } => { let _ = reply.send(self.active.len() + self.out_of_turn.len() + self.compacting.len()); }
-                Cmd::Disconnect { id } => {
-                    if let Some(c) = self.clients.remove(&id) {
-                        // CLI chặn tới khi có control_response: tab đóng mà không deny thì lượt treo.
-                        if let Some(s) = c.session { self.deny_orphan_perms(&s.provider, &s.native_session_id); }
-                    }
-                }
+                // Không deny permission ở đây: iPhone cắt ống SSE mỗi lần khoá màn hình, deny ngay là mất
+                // thẻ người dùng sắp bấm. CLI vẫn không treo — PermTimeout / hết lượt / Shutdown luôn trả lời,
+                // mở lại chat thì replay_perms đưa thẻ về.
+                Cmd::Disconnect { id } => { self.clients.remove(&id); }
                 Cmd::Msg { client, body, reply } => {
                     if !self.clients.contains_key(&client) { let _ = reply.send(false); continue; }
                     let _ = reply.send(true);
@@ -251,7 +249,7 @@ impl Hub {
                 Cmd::CliDrifts(d) => { if d != self.cli_drifts { self.cli_drifts = d; for id in self.clients.keys() { self.post(id, json!({"type":"cliUpdates","drifts":self.cli_drifts})); } } }
                 Cmd::DropClients { except } => {
                     let gone: Vec<String> = self.clients.keys().filter(|k| **k != except).cloned().collect();
-                    for id in gone { if let Some(c) = self.clients.remove(&id) { if let Some(s) = c.session { self.deny_orphan_perms(&s.provider, &s.native_session_id); } } }
+                    for id in gone { self.clients.remove(&id); }
                 }
                 Cmd::AgentThreads { name, limit, offset, reply } => {
                     let (spec, names) = (self.cfg.agents.iter().find(|a| a.name == name).cloned(), self.cfg.agent_names.clone());
@@ -603,11 +601,6 @@ impl Hub {
     fn close_perms(&mut self, provider: &str, sid: &str, note: &str) {
         let ids: Vec<String> = self.perms.iter().filter(|(_, p)| p.provider == provider && p.sid == sid).map(|(k, _)| k.clone()).collect();
         for id in ids { self.close_card(provider, sid, &id, note); self.settle(&id, false, None, false, None); }
-    }
-    fn deny_orphan_perms(&mut self, provider: &str, sid: &str) {
-        if !self.viewers(provider, sid).is_empty() { return; }
-        let ids: Vec<String> = self.perms.iter().filter(|(_, p)| p.provider == provider && p.sid == sid).map(|(k, _)| k.clone()).collect();
-        for id in ids { self.settle(&id, false, None, false, None); }
     }
     fn replay_perms(&self, client: &str) {
         let Some(s) = self.clients.get(client).and_then(|c| c.session.as_ref()) else { return };

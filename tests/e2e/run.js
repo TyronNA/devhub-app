@@ -52,6 +52,22 @@ function take(){msgs.length=0;}
   await post({type:'permissionResponse',requestId:perm.request.requestId,allow:true});
   await waitFor(x=>x.type==='event'&&x.event.type==='assistant_delta'&&/\[allow\]/.test(x.event.text));ok(true,'allow đi về CLI');
   await waitFor(x=>x.type==='sessionUpdated'&&x.session.status==='done');
+  // Người xem duy nhất rớt SSE (iPhone khoá màn hình) giữa lúc chờ quyền: thẻ phải còn, mở lại là thấy và bấm được.
+  await post({type:'openProject',projectId:'p1'});await waitFor(x=>x.type==='draftSelected');
+  {const rb=await fetch(base+'/api/stream',{headers:H});const rdb=rb.body.getReader();let bb='';const mb=[];
+   (async()=>{try{while(true){const {value,done}=await rdb.read();if(done)break;bb+=Buffer.from(value).toString();let i;while((i=bb.indexOf('\n\n'))>=0){const fr=bb.slice(0,i);bb=bb.slice(i+2);const d=fr.split('\n').filter(l=>l.startsWith('data:')).map(l=>l.slice(5).replace(/^ /,'')).join('\n');if(d)mb.push(JSON.parse(d));}}}catch{}})();
+   await new Promise(r=>setTimeout(r,300));const cb=mb.find(x=>x.type==='hello').clientId;const pb=m=>fetch(base+'/api/msg?c='+cb,{method:'POST',headers:H,body:JSON.stringify(m)});
+   await pb({type:'openSession',provider:'claude',id:sid});await pb({type:'sendPrompt',text:'perm while locked'});
+   for(let t=0;t<40&&!mb.some(x=>x.type==='permission');t++)await new Promise(r=>setTimeout(r,100));
+   ok(mb.some(x=>x.type==='permission'),'client B nhận thẻ quyền');
+   rdb.cancel().catch(()=>{});await new Promise(r=>setTimeout(r,200));
+   await pb({type:'ready'});await new Promise(r=>setTimeout(r,800)); // ghi vào ống đã đóng ⇒ server mới biết B rớt
+  }
+  take();await post({type:'openSession',provider:'claude',id:sid});
+  const again=await waitFor(x=>x.type==='permission',3000).catch(()=>null);ok(!!again,'rớt SSE không deny: mở lại chat thẻ quyền vẫn còn');
+  if(again){await post({type:'permissionResponse',requestId:again.request.requestId,allow:true});
+    await waitFor(x=>x.type==='event'&&x.event.type==='assistant_delta'&&/locked \[allow\]/.test(x.event.text));ok(true,'thẻ mở lại vẫn allow được');}
+  await waitFor(x=>x.type==='sessionUpdated'&&x.session.status==='done');
   take();await post({type:'sendPrompt',text:'slow cancel me'});await waitFor(x=>x.type==='sessionUpdated'&&x.session.status==='running');
   await post({type:'cancel'});const can=await waitFor(x=>x.type==='sessionUpdated'&&x.session.status==='cancelled');ok(!!can,'Stop → cancelled');
   await new Promise(r=>setTimeout(r,1500));
@@ -74,7 +90,7 @@ function take(){msgs.length=0;}
   await new Promise(r=>setTimeout(r,300));const c2=m2.find(x=>x.type==='hello').clientId;
   await fetch(base+'/api/msg?c='+c2,{method:'POST',headers:H,body:JSON.stringify({type:'openSession',provider:'claude',id:sid})});
   await new Promise(r=>setTimeout(r,500));const s2=m2.find(x=>x.type==='sessionSelected');
-  ok(s2&&s2.events.filter(e=>e.type==='user_message').length===7,'client thứ 2 mở session thấy đủ 7 tin người dùng (có '+(s2?s2.events.filter(e=>e.type==='user_message').length:0)+')');
+  ok(s2&&s2.events.filter(e=>e.type==='user_message').length===8,'client thứ 2 mở session thấy đủ 8 tin người dùng (có '+(s2?s2.events.filter(e=>e.type==='user_message').length:0)+')');
   rd2.cancel().catch(()=>{});
   // ---------- thao tác session / project ----------
   take();await post({type:'renameSession',provider:'claude',id:sid,name:'  Tên   mới '});const rn=await waitFor(x=>x.type==='sessionUpdated'&&x.session.name);
