@@ -38,6 +38,9 @@ VS Code extension — copied, never shared, so both can run side by side (port 3
 There is no sync after that: chats are re-discovered from the CLIs' own transcripts every 60 s,
 but names, statuses and projects added on the extension side stay there. To move again, quit the
 app and copy the two files over (the app holds them in memory and would write its copy back).
+`sessions.json` keeps only chats touched in the last 7 days (~200 KB); older ones move to
+`sessions-archive.json`, written only when that split is redone. Every status change used to
+rewrite the whole 2.7 MB file.
 Images pasted into old chats still point into the extension's `globalStorage/…/attachments` —
 keep that folder.
 
@@ -46,7 +49,7 @@ keep that folder.
 ```
 src/hub.rs       the actor that owns all state: sessions, clients, queues, permissions, processes
 src/server.rs    HTTP routes, passcode login, SSE, media file gate (Range-aware), sign-out-others
-src/store.rs     sessions.json / workspaces.json, same format as the extension
+src/store.rs     sessions.json (last 7 days) + sessions-archive.json (older, rewritten ~6 h) / workspaces.json
 src/config.rs    config.json + one-time import of the extension's settings
 src/claude/      process (one long-lived CLI per session), stream-json parser, history scan, accounts
 src/codex/       exec per turn + app-server compaction, live/rollout parsers, history scan, model catalog

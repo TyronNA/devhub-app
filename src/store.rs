@@ -68,12 +68,22 @@ pub struct Store {
     /// một event usage ⇒ ghi lại cả file 3–4 MB gần như mỗi giây.
     lazy: bool,
     last_flush: std::time::Instant,
+    /// Nóng/lạnh: session im quá COLD_DAYS nằm ở `sessions-archive.json` (chỉ ghi lúc dọn, ~6 giờ/lần),
+    /// `sessions.json` chỉ còn ~200 KB nên mỗi lần đổi status không ghi lại cả 2.7 MB.
+    /// `cold` = bản chuẩn đang ở archive; `archived` = key có mặt trong file archive (kể cả bản cũ
+    /// của session đã được kéo về nóng — lúc nạp, sessions.json đọc SAU nên đè bản cũ đó).
+    cold: std::collections::HashSet<String>,
+    archived: std::collections::HashSet<String>,
+    archive_dirty: bool,
+    last_compact: std::time::Instant,
 }
 const LAZY_SECS: u64 = 60;
+const COLD_DAYS: f64 = 7.0;
+const COMPACT_SECS: u64 = 6 * 3600;
 #[derive(Serialize)]
 struct SessionsRef<'a> { version: u32, sessions: List<'a> }
-struct List<'a>(&'a [Session]);
-impl Serialize for List<'_> { fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> { s.collect_seq(self.0.iter().map(Slim)) } }
+struct List<'a>(Vec<&'a Session>);
+impl Serialize for List<'_> { fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> { s.collect_seq(self.0.iter().map(|x| Slim(x))) } }
 /// `usageInsights` là số liệu cấp TÀI KHOẢN (CLI hỏi lại 5 phút/lần) bị chép vào usage của từng
 /// session: ~1/3 dung lượng file. Chỉ giữ trong RAM, không ghi xuống đĩa.
 struct Slim<'a>(&'a Session);
@@ -95,16 +105,35 @@ impl Store {
                 if let Ok(b) = std::fs::read(&theirs) { let _ = write_atomic(mine, &b); eprintln!("devhub: đã nhập {}", theirs.display()); }
             }
         }
-        let sessions: SessionsFile = std::fs::read(&sf).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let read = |f: &Path| -> SessionsFile { std::fs::read(f).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() };
+        let archive = read(&dir.join("sessions-archive.json")); let sessions = read(&sf);
         let workspaces: WorkspacesFile = std::fs::read(&wf).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(WorkspacesFile { version: 1, ..Default::default() });
-        let mut s = Store { dir, sessions: vec![], index: HashMap::new(), workspaces, dirty: false, lazy: false, last_flush: std::time::Instant::now() };
+        let now = std::time::Instant::now();
+        let mut s = Store { dir, sessions: vec![], index: HashMap::new(), workspaces, dirty: false, lazy: false, last_flush: now,
+            cold: Default::default(), archived: Default::default(), archive_dirty: false, last_compact: now };
+        for x in archive.sessions { let k = x.key(); s.put(x); s.cold.insert(k.clone()); s.archived.insert(k); }
         for x in sessions.sessions { s.put(x); }
         s.dirty = false;
+        // Lần đầu (file cũ chứa hết) thì đây là lúc tách: ghi cả hai file ngay nhịp flush đầu.
+        s.compact();
         s
+    }
+    /// Đẩy session im quá COLD_DAYS sang archive. Chỉ đánh dấu; `write` ghi archive TRƯỚC rồi mới
+    /// ghi sessions.json — crash giữa chừng thì session có ở cả hai file, không mất.
+    fn compact(&mut self) {
+        self.last_compact = std::time::Instant::now();
+        let cut = now_ms() - COLD_DAYS * 86_400_000.0;
+        let old: Vec<String> = self.sessions.iter().filter(|x| x.updated_at < cut && x.status != "running").map(|x| x.key()).filter(|k| !self.cold.contains(k)).collect();
+        // Bản cũ của session đã về nóng vẫn nằm trong archive: dọn luôn ở đây cho file khỏi phình.
+        let stale = self.archived.iter().any(|k| !self.cold.contains(k));
+        if old.is_empty() && !stale { return; }
+        self.cold.extend(old); self.archive_dirty = true; self.dirty = true;
     }
     fn put(&mut self, mut x: Session) {
         let k = x.key();
         // `name` chỉ `rename` ghi: lượt đang chạy upsert bản chụp trước khi đổi tên, ghi thẳng là lật tên về cũ.
+        // Session lạnh bị đụng tới thì về nóng; bản cũ ở archive được sessions.json đè lúc nạp.
+        self.cold.remove(&k);
         if let Some(&i) = self.index.get(&k) { match self.sessions[i].extra.get("name") { Some(n) => { x.extra.insert("name".into(), n.clone()); } None => { x.extra.remove("name"); } } self.sessions[i] = x; } else { self.index.insert(k, self.sessions.len()); self.sessions.push(x); }
         self.dirty = true;
     }
@@ -116,7 +145,7 @@ impl Store {
     pub fn rename(&mut self, provider: &str, id: &str, name: &str) -> Option<Session> {
         let &i = self.index.get(&skey(provider, id))?;
         if name.is_empty() { self.sessions[i].extra.remove("name"); } else { self.sessions[i].extra.insert("name".into(), Value::String(name.into())); }
-        self.dirty = true; Some(self.sessions[i].clone())
+        self.cold.remove(&skey(provider, id)); self.dirty = true; Some(self.sessions[i].clone())
     }
     fn save_workspaces(&mut self) {
         match serde_json::to_vec(&self.workspaces) { Ok(b) => { if let Err(e) = write_atomic(&self.dir.join("workspaces.json"), &b) { eprintln!("devhub: ghi workspaces.json lỗi: {e}"); } } Err(e) => eprintln!("devhub: serialize workspaces lỗi: {e}") }
@@ -142,7 +171,9 @@ impl Store {
     }
     /// Rekey `pending:` → id thật của Codex.
     pub fn remove(&mut self, provider: &str, id: &str) {
-        let Some(i) = self.index.remove(&skey(provider, id)) else { return };
+        let k = skey(provider, id); let Some(i) = self.index.remove(&k) else { return };
+        // Còn bản trong archive thì phải ghi lại archive, không lần nạp sau session sống lại.
+        self.cold.remove(&k); if self.archived.contains(&k) { self.archive_dirty = true; }
         self.sessions.swap_remove(i);
         if i < self.sessions.len() { let k = self.sessions[i].key(); self.index.insert(k, i); }
         self.dirty = true;
@@ -152,12 +183,24 @@ impl Store {
     pub fn workspace(&self, id: &str) -> Option<&Workspace> { self.workspaces.workspaces.iter().find(|w| w.id == id) }
 
     /// Ghi gộp, hub gọi mỗi giây: thay đổi thật ghi ngay nhịp đó, usage thì đợi tới LAZY_SECS.
-    pub fn flush(&mut self) { if self.dirty || (self.lazy && self.last_flush.elapsed().as_secs() >= LAZY_SECS) { self.write(); } }
+    pub fn flush(&mut self) { if self.last_compact.elapsed().as_secs() >= COMPACT_SECS { self.compact(); } if self.dirty || (self.lazy && self.last_flush.elapsed().as_secs() >= LAZY_SECS) { self.write(); } }
     /// Tắt app: ghi luôn cả phần usage đang gộp.
     pub fn flush_all(&mut self) { if self.dirty || self.lazy { self.write(); } }
     fn write(&mut self) {
         self.dirty = false; self.lazy = false; self.last_flush = std::time::Instant::now();
-        match serde_json::to_vec(&SessionsRef { version: 1, sessions: List(&self.sessions) }) {
+        if self.archive_dirty {
+            let cold: Vec<&Session> = self.sessions.iter().filter(|x| self.cold.contains(&x.key())).collect();
+            match serde_json::to_vec(&SessionsRef { version: 1, sessions: List(cold) }) {
+                Ok(b) => match write_atomic(&self.dir.join("sessions-archive.json"), &b) {
+                    Ok(()) => { self.archive_dirty = false; self.archived = self.cold.clone(); }
+                    // Archive chưa ghi được thì sessions.json phải giữ đủ: ghi tất cả vào đó như bản cũ.
+                    Err(e) => { eprintln!("devhub: ghi sessions-archive.json lỗi: {e}"); self.cold.clear(); }
+                },
+                Err(e) => eprintln!("devhub: serialize archive lỗi: {e}"),
+            }
+        }
+        let hot: Vec<&Session> = self.sessions.iter().filter(|x| !self.cold.contains(&x.key())).collect();
+        match serde_json::to_vec(&SessionsRef { version: 1, sessions: List(hot) }) {
             Ok(b) => if let Err(e) = write_atomic(&self.dir.join("sessions.json"), &b) { self.dirty = true; eprintln!("devhub: ghi sessions.json lỗi: {e}"); },
             Err(e) => eprintln!("devhub: serialize sessions lỗi: {e}"),
         }
@@ -268,6 +311,29 @@ mod tests {
         let mut z = st.get("claude", "a").cloned().unwrap(); z.usage = Some(serde_json::json!({"inputTokens":5,"usageInsights":{"big":1}}));
         st.upsert(z); st.flush_all();
         assert!(!read().contains("usageInsights") && st.get("claude", "a").unwrap().usage.as_ref().unwrap().get("usageInsights").is_some(), "insights chỉ ở RAM");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    #[test]
+    fn tach_nong_lanh_khong_mat_session() {
+        let d = std::env::temp_dir().join(format!("devhub-store-{}", rand::random::<u32>()));
+        std::fs::create_dir_all(d.join("devhub")).unwrap();
+        std::fs::write(d.join("devhub/workspaces.json"), r#"{"version":1,"workspaces":[],"projects":[]}"#).unwrap();
+        let mk = |id: &str, t: f64| serde_json::json!({"provider":"claude","nativeSessionId":id,"workspaceId":"w","projectId":"p","cwd":"/","title":id,"status":"done","createdAt":t,"updatedAt":t});
+        let old = now_ms() - 30.0 * 86_400_000.0;
+        std::fs::write(d.join("devhub/sessions.json"), serde_json::to_vec(&serde_json::json!({"version":1,"sessions":[mk("cu",old),mk("cu2",old),mk("moi",now_ms())]})).unwrap()).unwrap();
+        let hot = || std::fs::read_to_string(d.join("devhub/sessions.json")).unwrap();
+        let arc = || std::fs::read_to_string(d.join("devhub/sessions-archive.json")).unwrap_or_default();
+        let mut st = Store::open(&d); st.flush();
+        assert!(hot().contains("moi") && !hot().contains("\"cu") && arc().contains("\"cu\"") && arc().contains("cu2"), "file cũ tách ngay lần đầu");
+        let a0 = arc();
+        let mut x = st.get("claude", "cu").cloned().unwrap(); x.title = "doi".into(); st.upsert(x); st.flush();
+        assert!(hot().contains("doi") && arc() == a0, "đụng session lạnh: chỉ ghi sessions.json");
+        st.remove("claude", "cu2"); st.flush();
+        assert!(!arc().contains("cu2"), "xoá session lạnh phải ghi lại archive");
+        drop(st);
+        let st = Store::open(&d);
+        assert_eq!(st.get("claude", "cu").unwrap().title, "doi", "sessions.json đè bản cũ trong archive");
+        assert!(st.get("claude", "cu2").is_none() && st.get("claude", "moi").is_some() && st.all().len() == 2);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -7,7 +7,7 @@ const CHROME=process.env.CHROME_PATH||'/Applications/Google Chrome.app/Contents/
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const real=path.join(os.homedir(),'Library/Application Support/devhub');
 const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'devhub-websoak-'));const data=path.join(tmp,'data');fs.mkdirSync(path.join(data,'devhub'),{recursive:true});
-for(const f of ['sessions.json','workspaces.json'])fs.copyFileSync(path.join(real,'devhub',f),path.join(data,'devhub',f));
+for(const f of ['sessions.json','sessions-archive.json','workspaces.json'])if(fs.existsSync(path.join(real,'devhub',f)))fs.copyFileSync(path.join(real,'devhub',f),path.join(data,'devhub',f));
 const cfg=JSON.parse(fs.readFileSync(path.join(real,'config.json'),'utf8'));Object.assign(cfg,{passcode:'1234',port:0,lan:false,cliUpdateCheck:false,notify:'off',agents:[],vpn:[]});
 fs.writeFileSync(path.join(data,'config.json'),JSON.stringify(cfg));
 const srv=spawn(bin,['--headless','--port','0'],{env:{...process.env,DEVHUB_DATA_DIR:data}});let chrome;
