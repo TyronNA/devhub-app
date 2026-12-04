@@ -299,3 +299,5 @@ button#send:disabled{opacity:.35;cursor:default}
   .qopt{max-width:100%}
   footer{padding-left:8px;padding-right:8px}
 }
+
+.media-gone{display:inline-block;margin:4px 0;padding:3px 8px;border:1px dashed var(--vscode-panel-border,#555);border-radius:4px;font-size:11px;opacity:.7;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

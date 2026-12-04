@@ -362,11 +362,13 @@ const MEDIA_RE=/\.(png|jpe?g|gif|webp|mp4|m4v|mov|webm)$/i,VIDEO_RE=/\.(mp4|m4v|
 function mediaPath(href){let p=String(href||'').trim();
   if(p.indexOf('file://')===0){try{p=decodeURIComponent(p.slice(7))}catch(e){return ''}}
   return p.charAt(0)==='/'&&p.indexOf('\n')<0&&MEDIA_RE.test(p)?p:''}
+/** Ảnh đính kèm cũ bị dọn khỏi đĩa: một dòng chữ nói rõ còn hơn icon ảnh vỡ. */
+function mediaGone(node,label){const g=el('span','media-gone','\u2715 image no longer on disk \u00B7 '+label);g.title=label;if(node.parentNode)node.parentNode.replaceChild(g,node)}
 function mediaFallback(node,p){const b=el('button','path','\u25B6 '+p);b.dataset.path=p;if(node.parentNode)node.parentNode.replaceChild(b,node)}
 function addMedia(parent,href,alt){if(noMedia||!mediaBase)return false;const p=mediaPath(href);if(!p)return false;
   const src=mediaBase+p.split('/').map(encodeURIComponent).join('/');let n;
   if(VIDEO_RE.test(p)){n=document.createElement('video');n.controls=true;n.loop=true;n.setAttribute('playsinline','');n.preload='metadata'}
-  else{n=document.createElement('img');n.alt=alt||p.split('/').pop();n.loading='lazy';n.title=p;
+  else{n=document.createElement('img');n.alt=alt||p.split('/').pop();n.loading='lazy';n.decoding='async';n.title=p;
     n.addEventListener('click',()=>vscode.postMessage({type:'openFile',path:p}))}
   // File không còn, nằm ngoài gốc host mở, hoặc Electron của VS Code thiếu codec (H.264 trong
   // .mp4/.mov): một nút mở file còn hơn ô đen câm.
@@ -585,8 +587,8 @@ function addEvent(e,into){const m=$('messages');const host=into||m;
     // imageSrcs do host dựng (webview URI); e.images là đường dẫn thật, chỉ dùng làm alt.
     const srcs=e.imageSrcs||[];
     if(srcs.length){const row=el('div','uimgs');
-      srcs.forEach((src,i)=>{const im=document.createElement('img');im.className='uimg';im.src=src;
-        im.alt=String((e.images&&e.images[i])||'image').split('/').pop();im.loading='lazy';row.appendChild(im)});
+      srcs.forEach((src,i)=>{const im=document.createElement('img');im.className='uimg';
+        im.alt=String((e.images&&e.images[i])||'image').split('/').pop();im.loading='lazy';im.decoding='async';im.addEventListener('error',()=>mediaGone(im,String((e.images&&e.images[i])||im.alt)));im.src=src;row.appendChild(im)});
       d.appendChild(row)}}
   else if(e.type==='assistant_message'){cls+='assistant';markdown(d,e.text)}
   else if(e.type==='reasoning_summary'){cls+='reasoning';label='Thinking';markdown(d,e.text)}
@@ -595,7 +597,7 @@ function addEvent(e,into){const m=$('messages');const host=into||m;
     // Không có src = host không đổi được đường dẫn thành webview URI. Một dòng chữ còn hơn
     // một ô ảnh vỡ không nói được gì.
     if(!e.src){body(d,'[image: '+(e.alt||'generated')+']',false)}
-    else{const img=document.createElement('img');img.className='assistant-image';img.alt=e.alt||'Generated image';img.src=e.src;img.loading='lazy';d.appendChild(img);}
+    else{const img=document.createElement('img');img.className='assistant-image';img.alt=e.alt||'Generated image';img.loading='lazy';img.decoding='async';img.addEventListener('error',()=>mediaGone(img,img.alt));img.src=e.src;d.appendChild(img);}
   }
   else if(e.type==='tool_started'||e.type==='tool_completed'||e.type==='command_started'||e.type==='command_completed'){
     const isCmd=e.type.indexOf('command')===0;

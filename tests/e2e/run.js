@@ -62,6 +62,12 @@ function take(){msgs.length=0;}
   const list=await (await fetch(base+'/api/sessions',{headers:H})).json();ok(list.sessions.some(s=>s.nativeSessionId===sid&&s.projectName==='proj'),'/api/sessions có session + projectName');
   const ch=await (await fetch(base+'/api/choices?kind=slash&c='+c,{headers:H})).json();ok(ch.items.some(i=>i.label==='/review'),'slash lấy từ init của CLI');
   ok((await fetch(base+'/api/file?f='+encodeURIComponent('/etc/passwd'),{headers:H})).status===403,'/api/file chặn file không phải media');
+  const vid=path.join(tmp,'clip.mp4');const vbytes=require('crypto').randomBytes(5*1024*1024+123);fs.writeFileSync(vid,vbytes);const vu=base+'/api/file?f='+encodeURIComponent(vid);
+  const full=Buffer.from(await (await fetch(vu,{headers:H})).arrayBuffer());ok(full.equals(vbytes),'/api/file stream đủ 5 MB, đúng từng byte');
+  let rr=await fetch(vu,{headers:{...H,range:'bytes=0-1'}});ok(rr.status===206&&(await rr.arrayBuffer()).byteLength===2,'Range 0-1 → 206, 2 byte');
+  rr=await fetch(vu,{headers:{...H,range:'bytes=100-'}});const rb=Buffer.from(await rr.arrayBuffer());
+  ok(rr.headers.get('content-range')===`bytes 100-${100+4*1024*1024-1}/${vbytes.length}`&&rb.equals(vbytes.subarray(100,100+4*1024*1024)),'Range mở → trả tối đa 4 MB, đúng dữ liệu');
+  rr=await fetch(vu,{headers:{...H,range:'bytes=-10'}});ok(Buffer.from(await rr.arrayBuffer()).equals(vbytes.subarray(-10)),'Range hậu tố -10');
   // Mở lại từ client thứ hai: buffer phải trả đủ lịch sử
   const r2=await fetch(base+'/api/stream',{headers:H});const rd2=r2.body.getReader();let b2='';const m2=[];
   const pump2=(async()=>{try{while(true){const {value,done}=await rd2.read();if(done)break;b2+=Buffer.from(value).toString();let i;while((i=b2.indexOf('\n\n'))>=0){const fr=b2.slice(0,i);b2=b2.slice(i+2);const d=fr.split('\n').filter(l=>l.startsWith('data:')).map(l=>l.slice(5).replace(/^ /,'')).join('\n');if(d)m2.push(JSON.parse(d));}}}catch{}})();

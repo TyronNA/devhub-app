@@ -103,6 +103,7 @@ pub fn router(st: Arc<AppState>) -> Router {
         .route("/api/ports", get(ports))
         .route("/api/agents", get(agents))
         .route("/api/vpn", get(vpn))
+        .route("/api/debug/stats", get(stats))
         .route("/api/totp", get(totp))
         .route("/api/rotate-token", post(rotate_token))
         .route("/api/agents/threads", get(agent_threads))
@@ -217,6 +218,10 @@ async fn agents(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
     if !st.authed(&h) { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad or missing token."); }
     match ask(&st, |reply| Cmd::Agents { reply }).await { Some(v) => ([(header::CACHE_CONTROL, "no-store")], Json(v)).into_response(), None => text(StatusCode::SERVICE_UNAVAILABLE, "hub down") }
 }
+async fn stats(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
+    if !st.authed(&h) { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad or missing token."); }
+    match ask(&st, |reply| Cmd::Stats { reply }).await { Some(v) => ([(header::CACHE_CONTROL, "no-store")], Json(v)).into_response(), None => text(StatusCode::SERVICE_UNAVAILABLE, "hub down") }
+}
 async fn vpn(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
     if !st.authed(&h) { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad or missing token."); }
     match ask(&st, |reply| Cmd::Vpn { reply }).await { Some(v) => ([(header::CACHE_CONTROL, "no-store")], Json(v)).into_response(), None => text(StatusCode::SERVICE_UNAVAILABLE, "hub down") }
@@ -283,8 +288,8 @@ async fn file(State(st): State<Arc<AppState>>, h: HeaderMap, Query(q): Query<Has
     };
     let real = match media_path(&st.roots, &raw) { Ok(p) => p, Err(c) => return text(c, if c == StatusCode::NOT_FOUND { "gone" } else { "not a media file inside the media roots" }) };
     let ty = mime_of(&real).unwrap_or("application/octet-stream");
-    let Ok(bytes) = tokio::fs::read(&real).await else { return text(StatusCode::NOT_FOUND, "gone") };
-    let size = bytes.len();
+    let Ok(mut fh) = tokio::fs::File::open(&real).await else { return text(StatusCode::NOT_FOUND, "gone") };
+    let size = match fh.metadata().await { Ok(m) => m.len() as usize, Err(_) => return text(StatusCode::NOT_FOUND, "gone") };
     // Ảnh tool tên theo sha1 nội dung ⇒ không bao giờ đổi, cache hẳn.
     let hashed = real.starts_with(std::fs::canonicalize(crate::claude::parser::tool_image_dir()).unwrap_or_default()) && real.parent().is_some();
     let cache = if hashed { "private, max-age=31536000, immutable" } else { "private, max-age=600" };
@@ -292,13 +297,27 @@ async fn file(State(st): State<Arc<AppState>>, h: HeaderMap, Query(q): Query<Has
     let range = h.get(header::RANGE).and_then(|v| v.to_str().ok()).and_then(|r| r.strip_prefix("bytes=")).and_then(|r| r.split_once('-'));
     if let Some((a, b)) = range {
         if size == 0 { return (StatusCode::RANGE_NOT_SATISFIABLE, [(header::CONTENT_RANGE, format!("bytes */{size}"))]).into_response(); }
-        let (start, end) = if a.is_empty() { (size.saturating_sub(b.parse().unwrap_or(0)), size - 1) } else { (a.parse().unwrap_or(0), b.parse().map(|x: usize| x.min(size - 1)).unwrap_or(size - 1)) };
+        let (start, mut end) = if a.is_empty() { (size.saturating_sub(b.parse().unwrap_or(0)), size - 1) } else { (a.parse().unwrap_or(0), b.parse().map(|x: usize| x.min(size - 1)).unwrap_or(size - 1)) };
         if start > end || start >= size { return (StatusCode::RANGE_NOT_SATISFIABLE, [(header::CONTENT_RANGE, format!("bytes */{size}"))]).into_response(); }
+        // `bytes=N-` (mở) thì được trả ngắn hơn: video 500 MB không bị nạp nguyên vào RAM mỗi lần tua.
+        if b.is_empty() { end = end.min(start + RANGE_CHUNK - 1); }
+        use tokio::io::{AsyncReadExt, AsyncSeekExt};
+        let mut buf = vec![0u8; end - start + 1];
+        if fh.seek(std::io::SeekFrom::Start(start as u64)).await.is_err() || fh.read_exact(&mut buf).await.is_err() { return text(StatusCode::NOT_FOUND, "gone"); }
         return Response::builder().status(StatusCode::PARTIAL_CONTENT).header(header::CONTENT_TYPE, ty).header(header::ACCEPT_RANGES, "bytes").header(header::CACHE_CONTROL, cache)
-            .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}")).body(Body::from(bytes[start..=end].to_vec())).unwrap();
+            .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}")).body(Body::from(buf)).unwrap();
     }
-    Response::builder().header(header::CONTENT_TYPE, ty).header(header::ACCEPT_RANGES, "bytes").header(header::CACHE_CONTROL, cache).body(Body::from(bytes)).unwrap()
+    // Stream theo khúc: tải ảnh/video không giữ nguyên file trong RAM suốt thời gian gửi.
+    let body = Body::from_stream(stream::unfold(fh, |mut fh| async move {
+        use tokio::io::AsyncReadExt;
+        let mut buf = vec![0u8; 256 * 1024];
+        match fh.read(&mut buf).await { Ok(0) | Err(_) => None, Ok(n) => { buf.truncate(n); Some((Ok::<_, std::io::Error>(axum::body::Bytes::from(buf)), fh)) } }
+    }));
+    Response::builder().header(header::CONTENT_TYPE, ty).header(header::ACCEPT_RANGES, "bytes").header(header::CACHE_CONTROL, cache).header(header::CONTENT_LENGTH, size).body(body).unwrap()
 }
+
+/// Trần một lần trả Range mở (`bytes=N-`).
+const RANGE_CHUNK: usize = 4 * 1024 * 1024;
 
 #[allow(dead_code)]
 fn _uri(_: Uri) {}

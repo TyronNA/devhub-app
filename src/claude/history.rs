@@ -54,12 +54,21 @@ pub fn truncate_title(s: &str) -> String {
 
 /// Đọc tối đa `max` byte, từ đầu hoặc từ cuối file. Đọc từ cuối thì bỏ dòng đầu (bị cắt giữa).
 pub fn read_json_lines(file: &Path, max: u64, from_end: bool) -> std::io::Result<Vec<Value>> {
-    let mut f = std::fs::File::open(file)?; let size = f.metadata()?.len(); let n = size.min(max);
+    let mut v = vec![]; each_json_line(file, max, from_end, |r| v.push(r))?; Ok(v)
+}
+/// Parse thẳng trên buffer byte, từng dòng một: không chép buffer sang String (tới 16 MB × 2 lần)
+/// và người gọi không buộc phải giữ cả `Vec<Value>` của mọi dòng.
+pub fn each_json_line(file: &Path, max: u64, from_end: bool, mut f: impl FnMut(Value)) -> std::io::Result<()> {
+    let mut fh = std::fs::File::open(file)?; let size = fh.metadata()?.len(); let n = size.min(max);
     let off = if from_end { size - n } else { 0 };
-    f.seek(SeekFrom::Start(off))?; let mut buf = vec![0u8; n as usize]; f.read_exact(&mut buf)?;
-    let mut text = String::from_utf8_lossy(&buf).into_owned();
-    if off > 0 { text = match text.find('\n') { Some(i) => text[i + 1..].to_string(), None => String::new() }; }
-    Ok(text.lines().filter(|l| !l.is_empty()).filter_map(|l| serde_json::from_str(l).ok()).collect())
+    fh.seek(SeekFrom::Start(off))?; let mut buf = vec![0u8; n as usize]; fh.read_exact(&mut buf)?;
+    // Đọc từ giữa file: dòng đầu là mảnh cụt.
+    let body = if off > 0 { match buf.iter().position(|b| *b == b'\n') { Some(i) => &buf[i + 1..], None => &buf[..0] } } else { &buf[..] };
+    for line in body.split(|b| *b == b'\n') {
+        if line.is_empty() { continue; }
+        match serde_json::from_slice::<Value>(line) { Ok(v) => f(v), Err(_) => if let Ok(v) = serde_json::from_str::<Value>(&String::from_utf8_lossy(line)) { f(v) } }
+    }
+    Ok(())
 }
 
 /// Tên transcript là UUID nên cắt theo tên ≈ cắt ngẫu nhiên; đo trên 1.954 file cap 1.500 chưa
@@ -153,17 +162,20 @@ pub fn find_transcript(id: &str, cache: &ScanCache) -> Option<PathBuf> {
 
 /// Đọc ĐUÔI 16 MiB: chat dài thì phần mới nhất mới là thứ cần hiện.
 pub fn load_transcript(file: &Path) -> std::io::Result<Vec<Value>> {
-    let rows = read_json_lines(file, 16 * 1024 * 1024, true)?;
-    let mut out = vec![]; let mut parser = Parser::default();
-    for r in &rows {
-        if r.get("type").and_then(|t| t.as_str()) == Some("user") && !is_injected_user_turn(r) {
-            if let Some(t) = user_text(r).filter(|t| !t.is_empty()) { out.push(json!({"type":"user_message","text":t,"timestamp":num(timestamp_of(r, crate::store::now_ms()))})); }
+    // Chỉ giữ `keep` event cuối: hub cắt về 1.500 sau đó, dựng đủ hàng chục nghìn event trước là đỉnh bộ nhớ vô ích.
+    // Giữ 1 dư để `merge_transcript` vẫn biết là đã bị cắt.
+    let keep = crate::hub::MAX_EVENTS + 1;
+    let mut out: std::collections::VecDeque<Value> = Default::default(); let mut parser = Parser::default();
+    let push = |e: Value, out: &mut std::collections::VecDeque<Value>| { out.push_back(e); if out.len() > keep { out.pop_front(); } };
+    each_json_line(file, 16 * 1024 * 1024, true, |r| {
+        if r.get("type").and_then(|t| t.as_str()) == Some("user") && !is_injected_user_turn(&r) {
+            if let Some(t) = user_text(&r).filter(|t| !t.is_empty()) { push(json!({"type":"user_message","text":t,"timestamp":num(timestamp_of(&r, crate::store::now_ms()))}), &mut out); }
         }
         // Parser gắn timestamp = lúc đọc; transcript cũ phải mang giờ thật để merge cắt đúng mốc.
-        let ts = timestamp_of(r, 0.0);
-        for mut e in parser.parse(r) { if ts > 0.0 { e["timestamp"] = num(ts); } out.push(e); }
-    }
-    Ok(out)
+        let ts = timestamp_of(&r, 0.0);
+        for mut e in parser.parse(&r) { if ts > 0.0 { e["timestamp"] = num(ts); } push(e, &mut out); }
+    })?;
+    Ok(out.into())
 }
 
 /// Nghịch đảo của việc nối path ảnh vào đầu prompt: tách lại để bong bóng vẽ ảnh.

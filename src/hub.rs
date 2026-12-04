@@ -18,7 +18,10 @@ const PERM_TIMEOUT_MS: u64 = 5 * 60 * 1000;
 const ASK_TIMEOUT_MS: u64 = 60 * 60 * 1000;
 /// Mở session chỉ gửi đuôi: 1.500 dòng DOM vẽ lại từ đầu là thứ làm điện thoại khựng.
 const PAGE: usize = 200;
-const MAX_EVENTS: usize = 1500;
+pub const MAX_EVENTS: usize = 1500;
+/// Mỗi lần nạp transcript giữ tới ~16 MB đuôi file + Value đã parse: chạy song song cả chục cái
+/// (mở nhanh qua nhiều tab, nhiều máy) là đỉnh RSS hàng trăm MB mà allocator trả lại rất chậm.
+static LOADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 const MAX_BUFFERED_SESSIONS: usize = 12;
 
 pub enum Cmd {
@@ -32,6 +35,8 @@ pub enum Cmd {
     Totp { reply: oneshot::Sender<Value> },
     /// Cửa sổ desktop đổi focus. Headless không bao giờ gửi ⇒ không bao giờ hiện thông báo.
     Focus(bool),
+    /// Chẩn đoán bộ nhớ (scripts/soak.js): đếm thứ hub đang giữ.
+    Stats { reply: oneshot::Sender<Value> },
     CliDrifts(Vec<Value>),
     /// Token vừa đổi: đóng SSE của mọi client khác — chúng nối lại bằng cookie cũ và gặp 401.
     DropClients { except: String },
@@ -151,6 +156,17 @@ pub struct Hub {
     scanning: bool,
 }
 
+const ATTACHMENT_TTL_SECS: u64 = 30 * 24 * 3600;
+/// Chỉ thư mục attachments của CHÍNH app; thư mục của extension cũ để extension tự lo.
+pub fn prune_attachments(dir: &std::path::Path, ttl: u64) -> usize {
+    let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
+    let now = std::time::SystemTime::now(); let mut n = 0;
+    for e in rd.flatten() {
+        let old = e.metadata().ok().filter(|m| m.is_file()).and_then(|m| m.modified().ok()).and_then(|t| now.duration_since(t).ok()).map(|d| d.as_secs() > ttl).unwrap_or(false);
+        if old && std::fs::remove_file(e.path()).is_ok() { n += 1; }
+    }
+    n
+}
 pub fn attachment_dir(data: &std::path::Path) -> PathBuf { data.join("devhub").join("attachments") }
 
 pub fn start(cfg: Config, data: PathBuf) -> UnboundedSender<Cmd> {
@@ -222,6 +238,11 @@ impl Hub {
                 Cmd::Vpn { reply } => { let list = self.cfg.vpn.clone(); tokio::task::spawn_blocking(move || { let _ = reply.send(json!({"vpn":crate::vpn::statuses(&list)})); }); }
                 Cmd::Totp { reply } => { let _ = reply.send(json!({"entries":crate::totp::view(&self.totp, (now_ms() / 1000.0) as u64)})); }
                 Cmd::Focus(f) => self.focused = Some(f),
+                Cmd::Stats { reply } => {
+                    let bytes: usize = self.buffers.m.values().map(|v| v.iter().map(|e| serde_json::to_vec(e).map(|b| b.len()).unwrap_or(0)).sum::<usize>()).sum();
+                    let _ = reply.send(json!({"clients":self.clients.len(),"buffers":self.buffers.m.len(),"events":self.buffers.m.values().map(|v| v.len()).sum::<usize>(),"eventBytes":bytes,
+                        "loading":self.loading.len(),"perms":self.perms.len(),"queues":self.queues.len(),"git":self.git.len(),"aliases":self.aliases.len(),"procs":self.procs.len(),"cturns":self.cturns.len(),"sessions":self.store.all().len()}));
+                }
                 Cmd::CliDrifts(d) => { if d != self.cli_drifts { self.cli_drifts = d; for id in self.clients.keys() { self.post(id, json!({"type":"cliUpdates","drifts":self.cli_drifts})); } } }
                 Cmd::DropClients { except } => {
                     let gone: Vec<String> = self.clients.keys().filter(|k| **k != except).cloned().collect();
@@ -595,19 +616,23 @@ impl Hub {
         let (scan, tx, id, roots) = (self.scan.clone(), self.tx.clone(), s.native_session_id.clone(), self.attachment_roots());
         if let Some(cfg) = self.cfg.codex_for(&s.provider) {
             let (home, max, cscan) = (cfg.home_dir(), self.cfg.max_history_files, self.cscan.clone());
-            tokio::task::spawn_blocking(move || {
-                // Session mới chưa có thread: chưa có rollout nào để đọc, transcript rỗng là đúng.
-                let result = if id.starts_with("pending:") { Ok(vec![]) } else {
-                    chistory::find_transcript(&id, &home, max, &cscan).ok_or_else(|| "Codex transcript not found".to_string())
-                        .and_then(|f| chistory::load_transcript(&f, &home).map_err(|e| e.to_string())) };
+            tokio::spawn(async move {
+                let _slot = LOADS.acquire().await;
+                let result = tokio::task::spawn_blocking(move || {
+                    // Session mới chưa có thread: chưa có rollout nào để đọc, transcript rỗng là đúng.
+                    if id.starts_with("pending:") { Ok(vec![]) } else {
+                        chistory::find_transcript(&id, &home, max, &cscan).ok_or_else(|| "Codex transcript not found".to_string())
+                            .and_then(|f| chistory::load_transcript(&f, &home).map_err(|e| e.to_string())) }
+                }).await.unwrap_or_else(|e| Err(e.to_string()));
                 let _ = tx.send(Cmd::Loaded { key: k, result });
             });
             return;
         }
-        tokio::task::spawn_blocking(move || {
-            let result = history::find_transcript(&id, &scan).ok_or_else(|| "Claude transcript not found".to_string())
+        tokio::spawn(async move {
+            let _slot = LOADS.acquire().await;
+            let result = tokio::task::spawn_blocking(move || history::find_transcript(&id, &scan).ok_or_else(|| "Claude transcript not found".to_string())
                 .and_then(|f| history::load_transcript(&f).map_err(|e| e.to_string()))
-                .map(|v| v.into_iter().map(|e| history::recover_images(e, &roots)).collect());
+                .map(|v| v.into_iter().map(|e| history::recover_images(e, &roots)).collect())).await.unwrap_or_else(|e| Err(e.to_string()));
             let _ = tx.send(Cmd::Loaded { key: k, result });
         });
     }
@@ -644,10 +669,10 @@ impl Hub {
         let Some(s) = c.session.clone() else { return };
         let k = s.key();
         let n = match &c.shown { Some((sk, n)) if *sk == k => *n, _ => PAGE };
-        let all = self.buffers.get(&k).cloned().unwrap_or_default();
-        let tail: Vec<Value> = all[all.len().saturating_sub(n)..].iter().map(for_web).collect();
+        // Chỉ chép phần đuôi gửi đi — clone cả buffer (tới 1.500 event) mỗi lần mở tab là phí.
+        let (tail, total): (Vec<Value>, usize) = match self.buffers.get(&k) { Some(all) => (all[all.len().saturating_sub(n)..].iter().map(for_web).collect(), all.len()), None => (vec![], 0) };
         let c = self.clients.get_mut(client).unwrap(); c.shown = Some((k, n));
-        let mut msg = json!({"type":"sessionSelected","session":s,"events":tail,"workspace":c.workspace,"project":c.project,"older":all.len().saturating_sub(n)});
+        let mut msg = json!({"type":"sessionSelected","session":s,"events":tail,"workspace":c.workspace,"project":c.project,"older":total.saturating_sub(n)});
         if keep_scroll { msg["keepScroll"] = json!(true); }
         self.post(client, msg);
         self.post_options(client); self.post_queue(client);
@@ -1052,6 +1077,8 @@ impl Hub {
         self.ticks += 1;
         self.store.flush();
         if self.ticks % 5 == 0 { self.poll_git(); }
+        // Ảnh dán vào chat: dọn file quá 30 ngày (6 giờ/lần) — không thì thư mục chỉ có lớn lên.
+        if self.ticks % 21600 == 30 { let dir = attachment_dir(&self.data); tokio::task::spawn_blocking(move || prune_attachments(&dir, ATTACHMENT_TTL_SECS)); }
         // Lần đầu sau 20 s (đừng tranh lúc khởi động), rồi mỗi giờ; registry thật chỉ hỏi 6 giờ/lần (cache).
         if self.cfg.cli_update_check && (self.ticks == 20 || self.ticks % 3600 == 0) {
             let (tx, exes, dir) = (self.tx.clone(), self.cli_exes(), self.data.join("devhub"));
@@ -1073,6 +1100,15 @@ impl Hub {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn don_attachment_cu() {
+        let d = std::env::temp_dir().join(format!("dh-prune-{}", std::process::id())); std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("a.png"), b"x").unwrap();
+        assert_eq!(prune_attachments(&d, 3600), 0);
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        assert_eq!(prune_attachments(&d, 0), 1); assert!(!d.join("a.png").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
     #[test]
     fn merge_cat_lich_su_theo_moc_live() {
         let loaded = vec![json!({"type":"user_message","timestamp":1}), json!({"type":"turn_done","timestamp":5})];
