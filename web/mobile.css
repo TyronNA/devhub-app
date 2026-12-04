@@ -128,7 +128,9 @@ button#send{width:38px;height:38px;border-radius:50%;font-size:20px}
   color:var(--vscode-editor-foreground);font:inherit;padding:0 16px;min-height:46px}
 .sheet-row[hidden]{display:none}
 .sheet-row.stacked{flex-direction:column;align-items:flex-start;justify-content:center;gap:2px;padding:10px 16px}
-.sheet-row.stacked .sheet-desc{max-width:100%}
+/* flex-start làm nhãn rộng theo chữ ⇒ tràn sang nút ⋯ thay vì cắt "…": kéo nhãn theo bề ngang dòng. */
+.sheet-row.stacked{overflow:hidden}
+.sheet-row.stacked .sheet-label,.sheet-row.stacked .sheet-desc{align-self:stretch;max-width:100%}
 .sheet-row:active{background:var(--accent-soft)}
 .sheet-label{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sheet-desc{flex:0 1 auto;min-width:0;font-size:13px;color:var(--vscode-descriptionForeground);

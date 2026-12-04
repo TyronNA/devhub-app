@@ -1,1 +1,17 @@
 /* Lớp riêng cho cửa sổ rộng: mobile.css viết cho điện thoại. Chỉ chỉnh khi đã nhìn ảnh chụp thật. */
+/* Có chuột: chỉ vùng chat cuộn. Không khoá thì WKWebView kéo nảy cả trang ở đầu/cuối danh sách. */
+html.desk,html.desk body{overflow:hidden;overscroll-behavior:none;height:100%}
+#dock{font-size:15px;padding:2px 9px}
+body:not(.desk) #dock{display:none}
+/* Cột trái ghim: drawer đứng yên, không scrim; phần chat dời sang phải bằng padding của body (flex cột). */
+body.docked{padding-left:300px;box-sizing:border-box}
+body.docked #drawer{inset:0 auto 0 0;width:300px;z-index:5}
+body.docked #drawer .scrim{display:none}
+body.docked .drawer-box{width:300px;max-width:none;transform:none;transition:none;background:var(--vscode-sideBar-background,var(--vscode-editor-background))}
+/* Dòng trong cột: cỡ desktop (mobile.css cho ngón tay), một dòng cắt "…" để không đè nút ⋯. */
+body.docked .drawer-box .sheet-row{padding:6px 10px 6px 14px;font-size:13px;line-height:1.35}
+body.docked .drawer-box .sheet-label,body.docked .drawer-box .sheet-desc{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+body.docked .drawer-box .sheet-desc{font-size:11.5px}
+body.docked .drawer-box .sheet-more{font-size:14px;padding:0 8px}
+body.docked .drawer-box .sheet-head{font-size:14px}
+body.docked .drawer-box .sheet-section{padding:6px 14px 2px;font-size:11px}

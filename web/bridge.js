@@ -74,6 +74,7 @@
       }
       if((x.type==='sessionSelected'||x.type==='sessionUpdated')&&x.session)curSid=x.session.provider+'|'+x.session.nativeSessionId;
       if(x.type==='draftSelected')curSid=null;
+      if(x.type==='sessionSelected'||x.type==='draftSelected'||x.type==='sessionUpdated')markCurrent();
       if(x.type==='scm')lastScm=x.status||null;
       if(x.type==='accountSwitched'){pickAccount('\u2713 '+(x.message||''));return;}
       // Message riêng của app (không có ở extension): chat.js không biết, bridge nuốt.
@@ -236,6 +237,8 @@
   /** Chỉ chốt trạng thái; không fetch lại — kéo tay gọi hàm này ở lúc nhả ngón. */
   function settle(open){
     if(!drawer)return;
+    // Đang ghim thành cột trái thì không có chuyện "đóng" theo thao tác chọn/Esc — chỉ ☰/⌘B mới tắt.
+    if(docked&&!open)return;
     dcls(open,false); dBox.style.transform=''; drawer.style.removeProperty('--d-op'); dOpen=open;
     // Ẩn hẳn sau khi trượt xong: scrim trong suốt vẫn ăn tap nếu để nguyên trong DOM.
     if(!open)dHide=setTimeout(function(){dHide=null;if(!dOpen)drawer.hidden=true;},220);
@@ -271,7 +274,7 @@
       for(var i=0;i<items.length;i++)(function(it,x){
         if(i===0&&run.length)list.appendChild(sectionHead('Running'));
         if(i===run.length&&run.length)list.appendChild(sectionHead('Recent'));
-        var line=document.createElement('div'); line.className='sheet-line';
+        var line=document.createElement('div'); line.className='sheet-line'; line.setAttribute('data-k',it.value);
         var row=document.createElement('button'); row.className='sheet-row stacked'+(it.value===curSid?' on':'');
         var main=document.createElement('span'); main.className='sheet-label'; main.textContent=(x.status==='running'?'\u25CF ':'')+it.label; row.appendChild(main);
         var d=document.createElement('span'); d.className='sheet-desc'; d.textContent=it.description; row.appendChild(d);
@@ -286,13 +289,47 @@
       })(items[i],run.concat(rest)[i]);
       if(s.total>dLimit){var m=document.createElement('button');m.className='sheet-row';m.textContent='Show more ('+(s.total-dLimit)+' older)\u2026';
         m.onclick=function(){dLimit+=200;fillDrawer();};list.appendChild(m);}
+      // Cột ghim được dựng lại mỗi lần status đổi: giữ chữ đang lọc, chỗ đang cuộn và focus.
+      var oIn=dBox.querySelector('.sheet-input'),q=oIn?oIn.value:'',focus=oIn&&document.activeElement===oIn,oList=dBox.querySelector('.sheet-list'),top=oList?oList.scrollTop:0;
       dBox.textContent='';
       dBox.appendChild(drawerHead());
       if(items.length>=FILTER_MIN)dBox.appendChild(filterBar(rows,list));
       dBox.appendChild(list);
+      var nIn=dBox.querySelector('.sheet-input');
+      if(nIn&&q){nIn.value=q;nIn.oninput();}
+      if(nIn&&focus)nIn.focus();
+      list.scrollTop=top;
     }).catch(function(){});
   }
-  function pickHistory(){showDrawer();fillDrawer();settle(true);}
+  function pickHistory(){
+    if(docked){var i=dBox&&dBox.querySelector('.sheet-input');if(i)i.focus();return;}
+    showDrawer();fillDrawer();settle(true);
+  }
+  // ---------- cột trái (desktop) ----------
+  /**
+   * Chuột + cửa sổ rộng ⇒ drawer thành cột trái cố định như cây của extension; ☰ hoặc ⌘B bật/tắt,
+   * nhớ qua localStorage. Màn cảm ứng giữ drawer vuốt: ở đó chiều ngang là thứ hiếm nhất.
+   */
+  var DESK=window.matchMedia?window.matchMedia('(pointer: fine)'):{matches:false},DOCK_MIN=900,docked=false;
+  function isDesk(){return DESK.matches;}
+  function wantDock(){try{return localStorage.getItem('devhub.dock')!=='0';}catch(e){return true;}}
+  function applyDock(){
+    var d=isDesk()&&window.innerWidth>=DOCK_MIN&&wantDock();
+    if(d===docked)return;
+    document.body.classList.toggle('docked',d);
+    if(d){docked=true;showDrawer();dcls(true,false);dOpen=true;fillDrawer();}
+    else{docked=false;settle(false);}
+  }
+  function toggleDock(){
+    if(!(isDesk()&&window.innerWidth>=DOCK_MIN)){if(dOpen)settle(false);else pickHistory();return;}
+    try{localStorage.setItem('devhub.dock',wantDock()?'0':'1');}catch(e){}
+    applyDock();
+  }
+  function markCurrent(){
+    if(!docked||!dBox)return;
+    var ls=dBox.querySelectorAll('.sheet-line');
+    for(var i=0;i<ls.length;i++){var r=ls[i].firstChild;if(r)r.className='sheet-row stacked'+(ls[i].getAttribute('data-k')===curSid?' on':'');}
+  }
 
   /**
    * Kéo từ mép trái để mở, kéo ngược để đóng. Chỉ nhận khi ngón đi ngang hơn dọc: trong khung
@@ -634,9 +671,21 @@
   // Trên điện thoại Enter là xuống dòng như ChatGPT. `chat.js` được nạp sau bridge và gắn
   // handler bubble Enter-to-send lên textarea; capture listener này chặn handler đó nhưng KHÔNG
   // preventDefault, nên WebKit vẫn tự chèn newline. Gửi chỉ còn nút ↑.
+  // Chỉ màn cảm ứng: có chuột (cửa sổ desktop, trình duyệt laptop) thì Enter gửi, ⇧Enter xuống dòng.
   document.addEventListener('keydown',function(e){
-    if(e.key==='Enter'&&e.target&&e.target.id==='input')e.stopImmediatePropagation();
+    if(!isDesk()&&e.key==='Enter'&&e.target&&e.target.id==='input')e.stopImmediatePropagation();
   },true);
+  if(isDesk()){document.documentElement.classList.add('desk');document.body.classList.add('desk');}
+  (function(){
+    var left=document.querySelector('header .left');if(!left)return;
+    var b=document.createElement('button');b.id='dock';b.className='chip ghost';b.textContent='\u2630';b.title='Toggle sidebar (\u2318B)';
+    b.onclick=toggleDock;left.insertBefore(b,left.firstChild);
+  })();
+  document.addEventListener('keydown',function(e){
+    if((e.metaKey||e.ctrlKey)&&!e.shiftKey&&!e.altKey&&(e.key==='b'||e.key==='B')){e.preventDefault();toggleDock();}
+  });
+  window.addEventListener('resize',applyDock);
+  applyDock();
   document.addEventListener('keydown',function(e){if(e.key!=='Escape')return;if(sheet)closeSheet();else if(dOpen)settle(false);});
   // ⌘⇧] / ⌘⇧[ (Ctrl trên Linux): session đang chạy kế / trước.
   document.addEventListener('keydown',function(e){

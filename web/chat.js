@@ -825,7 +825,8 @@ function grow(){const t=$('input');
 $('input').addEventListener('input',()=>{measure();grow();saveStateSoon();
   // "/" là ký tự đầu tiên -> mở picker của host (QuickPick đã có sẵn filter).
   if($('input').value==='/')vscode.postMessage({type:'pickSlash'})});
-$('input').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send()}});
+// Enter lúc IME (Telex/VNI) còn đang ghép chữ là để chốt chữ, không phải để gửi.
+$('input').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){e.preventDefault();send()}});
 // VS Code (Electron) chặn Cmd+C trong webview, nhờ workbench copy hộ, mà workbench chỉ làm khi
 // còn coi webview là đang focus. Tự copy trong frame để khỏi phụ thuộc vào đó.
 document.addEventListener('keydown',e=>{
