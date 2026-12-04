@@ -10,7 +10,8 @@ const bot=path.join(tmp,'bot');fs.mkdirSync(bot);
 require('child_process').execFileSync('sqlite3',[path.join(bot,'bot.db'),"create table threads(thread_ts text,summary text,channel text,last_active_at real);insert into threads values('1.1','old one','C1',1700000000),('2.2','','C2',1700000500);create table messages(thread_ts text,role text,text text);insert into messages values('2.2','user','{\"command\": \"review PR 9\", \"x\": 1}');"]);
 fs.writeFileSync(path.join(bot,'bak-0.db'),'');
 const agents=[{name:'bot',cwd:bot,status:'cat state 2>/dev/null || echo not running',start:'echo "running (pid=1)" > state',stop:'rm -f state',logs:'echo line1; echo line2; exec sleep 30'}];
-fs.writeFileSync(path.join(data,'config.json'),JSON.stringify({passcode:'1234',port:0,defaultProject:'proj',agents,agentNames:{C2:'#general'},claude:{executable:fake,model:'',effort:'',appendSystemPrompt:'',autoCompact:''},
+fs.writeFileSync(path.join(data,'config.json'),JSON.stringify({passcode:'1234',port:0,defaultProject:'proj',agents,agentNames:{C2:'#general'},cliUpdateCheck:false,notify:'always',
+  vpn:[{name:'office',status:`cat ${tmp}/vpnstate 2>/dev/null || echo down`,up:`printf '%s' {otp} > ${tmp}/otp; echo 'x,CONNECTED,SUCCESS,10.8.0.6' > ${tmp}/vpnstate`,down:`rm -f ${tmp}/vpnstate`,check:'echo dns broken; exit 3'}],claude:{executable:fake,model:'',effort:'',appendSystemPrompt:'',autoCompact:''},
   codex:{executable:fakeCodex,home:chome,sandbox:'workspace-write',writableRoots:['~/x','rel'],model:'',effort:''},codexBiz:{executable:fakeCodex,home:path.join(tmp,'codex-biz')}}));
 fs.writeFileSync(path.join(data,'devhub','workspaces.json'),JSON.stringify({version:1,workspaces:[{id:'w1',name:'W',createdAt:1,updatedAt:1}],projects:[{id:'p1',workspaceId:'w1',name:'proj',rootPath:proj,createdAt:1,updatedAt:1}]}));
 fs.writeFileSync(path.join(data,'devhub','sessions.json'),JSON.stringify({version:1,sessions:[]}));
@@ -160,6 +161,33 @@ function take(){msgs.length=0;}
   await new Promise(r=>setTimeout(r,500));const s3=m3.find(x=>x.type==='sessionSelected');
   ok(s3&&s3.session.nativeSessionId===cid,'mở theo id pending: cũ → alias sang id thật');
   rd3.cancel().catch(()=>{});
+  // ---------- VPN ----------
+  let vp=await (await fetch(base+'/api/vpn',{headers:H})).json();ok(vp.vpn.length===1&&vp.vpn[0].connected===false,'/api/vpn: office down');
+  take();await post({type:'vpnUp',name:'office',otp:'12; rm -rf ~'});ok(!!await waitFor(x=>x.type==='error'&&/OTP/.test(x.message)),'OTP không phải số → từ chối trước khi chạy shell');
+  take();await post({type:'vpnUp',name:'office',otp:'123456'});let vd=await waitFor(x=>x.type==='vpnDone');
+  ok(vd.ok&&vd.status.connected&&vd.status.detail==='10.8.0.6'&&fs.readFileSync(path.join(tmp,'otp'),'utf8')==='123456','vpnUp: {otp} thay vào lệnh, status ra IP');
+  ok(/dns broken/.test(vd.warning||''),'check hỏng sau khi bật → cảnh báo mạng');
+  take();await post({type:'vpnDown',name:'office'});vd=await waitFor(x=>x.type==='vpnDone');ok(vd.ok&&!vd.status.connected,'vpnDown → down');
+  // ---------- 2FA ----------
+  const crypto=require('crypto');const SECRET='JBSWY3DPEHPK3PXP';
+  const b32=s=>{let bits='';for(const ch of s)bits+='ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(ch).toString(2).padStart(5,'0');return Buffer.from(bits.match(/.{8}/g).map(b=>parseInt(b,2)));};
+  const ref=t=>{const m=Buffer.alloc(8);m.writeUInt32BE(Math.floor(t/30),4);const h=crypto.createHmac('sha1',b32(SECRET)).update(m).digest();const o=h[19]&15;return String(((h[o]&127)<<24|h[o+1]<<16|h[o+2]<<8|h[o+3])%1e6).padStart(6,'0');};
+  take();await post({type:'totpAdd',uri:'otpauth://totp/Office:anh?secret='+SECRET+'&issuer=Office',name:''});await waitFor(x=>x.type==='totpChanged');
+  const tp=await (await fetch(base+'/api/totp',{headers:H})).json();const now=Math.floor(Date.now()/1000);
+  ok(tp.entries.length===1&&tp.entries[0].name==='Office · anh'&&[ref(now),ref(now-1)].includes(tp.entries[0].code)&&!JSON.stringify(tp).includes(SECRET),'2FA: mã khớp HMAC tính độc lập, secret không lộ ra API');
+  ok((fs.statSync(path.join(data,'devhub','totp.json')).mode&0o777)===0o600,'totp.json quyền 0600');
+  take();await post({type:'totpAdd',uri:'otpauth://hotp/x?secret=JBSWY3DP'});ok(!!await waitFor(x=>x.type==='error'&&/HOTP/.test(x.message)),'HOTP → từ chối');
+  take();await post({type:'totpRemove',index:0,name:'khác'});ok(!!await waitFor(x=>x.type==='error'&&/changed/.test(x.message)),'xoá theo chỉ số cũ (tên lệch) → từ chối');
+  take();await post({type:'totpRemove',index:0,name:'Office · anh'});await waitFor(x=>x.type==='totpChanged');ok((await (await fetch(base+'/api/totp',{headers:H})).json()).entries.length===0,'xoá 2FA');
+  // ---------- đăng xuất thiết bị khác ----------
+  const r4=await fetch(base+'/api/stream',{headers:H});const rd4=r4.body.getReader();let closed=false;(async()=>{try{while(true){const {done}=await rd4.read();if(done)break;}}catch{}closed=true;})();
+  await new Promise(r=>setTimeout(r,300));
+  const rot=await fetch(base+'/api/rotate-token?c='+c,{method:'POST',headers:H});const nc=(rot.headers.get('set-cookie')||'').split(';')[0];
+  await new Promise(r=>setTimeout(r,500));
+  ok(rot.status===204&&nc&&nc!==H.cookie,'rotate → 204 + cookie mới cho máy bấm');
+  ok((await fetch(base+'/api/sessions',{headers:H})).status===401&&(await fetch(base+'/api/sessions',{headers:{cookie:nc}})).status===200,'cookie cũ → 401, cookie mới dùng được');
+  ok(closed,'SSE của client khác bị cắt');
+  ok(fs.readFileSync(path.join(data,'devhub','mobile-token'),'utf8')===nc.split('=')[1]&&(fs.statSync(path.join(data,'devhub','mobile-token')).mode&0o777)===0o600,'token mới ghi xuống file 0600 (sống qua restart)');
 }catch(e){ok(false,'lỗi: '+(e.stack||e));console.log('  error gần nhất:',JSON.stringify(msgs.filter(x=>x.type==='error'||x.event?.type==='error').slice(-3)));}
   srv.kill('SIGINT');await new Promise(r=>srv.on('exit',r));
   const saved=JSON.parse(fs.readFileSync(path.join(data,'devhub','sessions.json'),'utf8'));

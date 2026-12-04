@@ -42,7 +42,9 @@ pub fn passcode_ok(p: &str) -> bool { (p.len() == 4 && p.bytes().all(|b| b.is_as
 
 pub struct AppState {
     pub hub: UnboundedSender<Cmd>,
-    pub token: String,
+    /// Đổi được lúc chạy ("đăng xuất mọi thiết bị khác").
+    pub token: Mutex<String>,
+    token_file: PathBuf,
     pub passcode: String,
     pub desktop_key: Mutex<Option<String>>,
     attempts: Mutex<HashMap<String, (u32, u128)>>,
@@ -63,17 +65,17 @@ pub fn load_token(dir: &Path) -> String {
 }
 
 impl AppState {
-    pub fn new(hub: UnboundedSender<Cmd>, token: String, passcode: String, attachments: PathBuf) -> Arc<AppState> {
+    pub fn new(hub: UnboundedSender<Cmd>, token: String, token_file: PathBuf, passcode: String, attachments: PathBuf) -> Arc<AppState> {
         let mut roots = vec![];
         let home = crate::config::home();
         for p in [home.clone(), PathBuf::from("/tmp"), std::env::temp_dir(), attachments, crate::claude::parser::tool_image_dir()] {
             roots.push(p.clone()); if let Ok(r) = std::fs::canonicalize(&p) { roots.push(r); }
         }
-        Arc::new(AppState { hub, token, passcode, desktop_key: Mutex::new(None), attempts: Mutex::new(HashMap::new()), roots })
+        Arc::new(AppState { hub, token: Mutex::new(token), token_file, passcode, desktop_key: Mutex::new(None), attempts: Mutex::new(HashMap::new()), roots })
     }
     fn authed(&self, h: &HeaderMap) -> bool {
         let Some(c) = h.get(header::COOKIE).and_then(|v| v.to_str().ok()) else { return false };
-        c.split(';').map(str::trim).filter_map(|s| s.strip_prefix(&format!("{COOKIE}="))).any(|v| eq_ct(v.as_bytes(), self.token.as_bytes()))
+        c.split(';').map(str::trim).filter_map(|s| s.strip_prefix(&format!("{COOKIE}="))).any(|v| eq_ct(v.as_bytes(), self.token.lock().unwrap().as_bytes()))
     }
     /// Trang lạ (DNS rebinding/CSRF) gửi Origin khác Host ⇒ chặn. Không có Origin = không phải browser.
     fn same_origin(h: &HeaderMap) -> bool {
@@ -82,7 +84,7 @@ impl AppState {
         let host = o.split("://").nth(1).unwrap_or("");
         [header::HOST.as_str(), "x-forwarded-host"].iter().filter_map(|k| h.get(*k).and_then(|v| v.to_str().ok())).any(|x| x == host)
     }
-    fn cookie(&self, secure: bool) -> String { format!("{COOKIE}={}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000{}", self.token, if secure { "; Secure" } else { "" }) }
+    fn cookie(&self, secure: bool) -> String { format!("{COOKIE}={}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000{}", self.token.lock().unwrap(), if secure { "; Secure" } else { "" }) }
 }
 
 fn text(status: StatusCode, body: &str) -> Response { (status, [(header::CONTENT_TYPE, "text/plain; charset=utf-8")], body.to_string()).into_response() }
@@ -100,6 +102,9 @@ pub fn router(st: Arc<AppState>) -> Router {
         .route("/api/sessions", get(sessions))
         .route("/api/ports", get(ports))
         .route("/api/agents", get(agents))
+        .route("/api/vpn", get(vpn))
+        .route("/api/totp", get(totp))
+        .route("/api/rotate-token", post(rotate_token))
         .route("/api/agents/threads", get(agent_threads))
         .route("/api/choices", get(choices))
         .route("/api/msg", post(msg))
@@ -211,6 +216,26 @@ async fn ports(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
 async fn agents(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
     if !st.authed(&h) { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad or missing token."); }
     match ask(&st, |reply| Cmd::Agents { reply }).await { Some(v) => ([(header::CACHE_CONTROL, "no-store")], Json(v)).into_response(), None => text(StatusCode::SERVICE_UNAVAILABLE, "hub down") }
+}
+async fn vpn(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
+    if !st.authed(&h) { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad or missing token."); }
+    match ask(&st, |reply| Cmd::Vpn { reply }).await { Some(v) => ([(header::CACHE_CONTROL, "no-store")], Json(v)).into_response(), None => text(StatusCode::SERVICE_UNAVAILABLE, "hub down") }
+}
+async fn totp(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
+    if !st.authed(&h) { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad or missing token."); }
+    match ask(&st, |reply| Cmd::Totp { reply }).await { Some(v) => ([(header::CACHE_CONTROL, "no-store")], Json(v)).into_response(), None => text(StatusCode::SERVICE_UNAVAILABLE, "hub down") }
+}
+/// Máy bấm giữ phiên (nhận cookie mới ngay trong response); mọi máy khác — kể cả cái đã mất — phải nhập lại passcode.
+async fn rotate_token(State(st): State<Arc<AppState>>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
+    if !st.authed(&h) { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad or missing token."); }
+    if !AppState::same_origin(&h) { return text(StatusCode::FORBIDDEN, "Dev Hub: cross-origin request refused."); }
+    let fresh = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(rand::random::<[u8; 24]>());
+    if crate::store::write_atomic(&st.token_file, fresh.as_bytes()).is_err() { return text(StatusCode::INTERNAL_SERVER_ERROR, "Dev Hub: could not save the new token."); }
+    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(&st.token_file, std::fs::Permissions::from_mode(0o600)); }
+    *st.token.lock().unwrap() = fresh;
+    let _ = st.hub.send(Cmd::DropClients { except: q.get("c").cloned().unwrap_or_default() });
+    let secure = h.get("x-forwarded-proto").and_then(|v| v.to_str().ok()) == Some("https");
+    (StatusCode::NO_CONTENT, [(header::SET_COOKIE, st.cookie(secure))]).into_response()
 }
 async fn agent_threads(State(st): State<Arc<AppState>>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
     if !st.authed(&h) { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad or missing token."); }

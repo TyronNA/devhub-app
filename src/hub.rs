@@ -28,6 +28,13 @@ pub enum Cmd {
     Sessions { limit: usize, reply: oneshot::Sender<Value> },
     Ports { reply: oneshot::Sender<Value> },
     Agents { reply: oneshot::Sender<Value> },
+    Vpn { reply: oneshot::Sender<Value> },
+    Totp { reply: oneshot::Sender<Value> },
+    /// Cửa sổ desktop đổi focus. Headless không bao giờ gửi ⇒ không bao giờ hiện thông báo.
+    Focus(bool),
+    CliDrifts(Vec<Value>),
+    /// Token vừa đổi: đóng SSE của mọi client khác — chúng nối lại bằng cookie cũ và gặp 401.
+    DropClients { except: String },
     AgentThreads { name: String, limit: usize, offset: usize, reply: oneshot::Sender<Value> },
     /// Kết quả việc chạy nền (kill cổng…) gửi về đúng client.
     Post { client: String, msg: Value },
@@ -137,6 +144,9 @@ pub struct Hub {
     aliases: HashMap<String, String>,
     pins: std::collections::HashSet<u16>,
     git: HashMap<String, GitEntry>,
+    focused: Option<bool>,
+    totp: Vec<crate::totp::Entry>,
+    cli_drifts: Vec<Value>,
     ticks: u64,
     scanning: bool,
 }
@@ -162,11 +172,12 @@ pub fn start(cfg: Config, data: PathBuf) -> UnboundedSender<Cmd> {
     for mut s in stale { s.status = "imported".into(); store.upsert(s); }
     let known_slash = std::fs::read(data.join("devhub").join("slash.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let pins = std::fs::read(data.join("devhub").join("ports.json")).ok().and_then(|b| serde_json::from_slice::<Vec<u16>>(&b).ok()).unwrap_or_default().into_iter().collect();
+    let totp = crate::totp::load(&data.join("devhub"));
     let hub = Hub { cfg, data, store, clients: HashMap::new(), buffers: Buffers::default(), loading: HashMap::new(), perms: HashMap::new(), procs: HashMap::new(),
         active: HashSet::new(), out_of_turn: HashSet::new(), saw_error: HashSet::new(), cancelled: HashSet::new(), retired: HashSet::new(), queues: HashMap::new(),
         seen: VecDeque::new(), known_slash, scan: Arc::new(history::ScanCache::default()), tx: tx.clone(), proc_tx, codex_tx, cturns: HashMap::new(), next_turn: 1,
         compacting: HashSet::new(), cscan: Arc::new(chistory::ScanCache::default()), aliases: HashMap::new(),
-        pins, git: HashMap::new(), ticks: 0, scanning: false };
+        pins, git: HashMap::new(), focused: None, totp, cli_drifts: vec![], ticks: 0, scanning: false };
     tokio::spawn(hub.run(rx));
     let t = tx.clone();
     tokio::spawn(async move { let mut iv = tokio::time::interval(std::time::Duration::from_secs(1)); loop { iv.tick().await; if t.send(Cmd::Tick).is_err() { break; } } });
@@ -184,6 +195,7 @@ impl Hub {
                     self.clients.insert(id.clone(), c);
                     self.post(&id, json!({"type":"hello","clientId":id,"build":crate::server::build_id()}));
                     self.post(&id, json!({"type":"mediaBase","base":"/api/file?f="}));
+                    if !self.cli_drifts.is_empty() { self.post(&id, json!({"type":"cliUpdates","drifts":self.cli_drifts})); }
                     let _ = reply.send(id);
                 }
                 Cmd::Disconnect { id } => {
@@ -206,6 +218,14 @@ impl Hub {
                 Cmd::Agents { reply } => {
                     let list = self.cfg.agents.clone();
                     tokio::task::spawn_blocking(move || { let _ = reply.send(json!({"agents":crate::agents::statuses(&list)})); });
+                }
+                Cmd::Vpn { reply } => { let list = self.cfg.vpn.clone(); tokio::task::spawn_blocking(move || { let _ = reply.send(json!({"vpn":crate::vpn::statuses(&list)})); }); }
+                Cmd::Totp { reply } => { let _ = reply.send(json!({"entries":crate::totp::view(&self.totp, (now_ms() / 1000.0) as u64)})); }
+                Cmd::Focus(f) => self.focused = Some(f),
+                Cmd::CliDrifts(d) => { if d != self.cli_drifts { self.cli_drifts = d; for id in self.clients.keys() { self.post(id, json!({"type":"cliUpdates","drifts":self.cli_drifts})); } } }
+                Cmd::DropClients { except } => {
+                    let gone: Vec<String> = self.clients.keys().filter(|k| **k != except).cloned().collect();
+                    for id in gone { if let Some(c) = self.clients.remove(&id) { if let Some(s) = c.session { self.deny_orphan_perms(&s.provider, &s.native_session_id); } } }
                 }
                 Cmd::AgentThreads { name, limit, offset, reply } => {
                     let (spec, names) = (self.cfg.agents.iter().find(|a| a.name == name).cloned(), self.cfg.agent_names.clone());
@@ -301,7 +321,9 @@ impl Hub {
     /// Ghi session + báo mọi tab đang xem. Lượt xong thì đóng permission còn treo và xả hàng chờ.
     fn set_session(&mut self, s: Session) {
         // Đổi trạng thái thì drawer đang mở phải chuyển dòng giữa Running/Recent.
-        let moved = self.store.get(&s.provider, &s.native_session_id).map(|o| o.status != s.status).unwrap_or(true);
+        let was = self.store.get(&s.provider, &s.native_session_id).map(|o| o.status.clone());
+        let moved = was.as_deref() != Some(s.status.as_str());
+        if was.as_deref() == Some("running") && (s.status == "done" || s.status == "failed") { self.notify(&s, if s.status == "done" { "finished" } else { "failed" }); }
         self.store.upsert(s.clone());
         if moved { self.sessions_changed(); }
         for v in self.viewers(&s.provider, &s.native_session_id) {
@@ -517,6 +539,22 @@ impl Hub {
         tokio::spawn(async move { tokio::time::sleep(std::time::Duration::from_millis(ms)).await; let _ = tx.send(Cmd::PermTimeout { id: tid }); });
         self.perms.insert(id, Perm { provider: provider.into(), sid: sid.into(), input: req["input"].clone(), req: req.clone() });
         for v in self.viewers(provider, sid) { self.post(&v, json!({"type":"permission","request":req})); }
+        if let Some(s) = self.store.get(provider, sid).cloned() { let what = format!("needs approval: {}", req["displayName"].as_str().or(req["toolName"].as_str()).unwrap_or("a tool")); self.notify(&s, &what); }
+    }
+    /// Chỉ báo cái mắt chưa thấy: `background` bỏ qua khi cửa sổ đang focus VÀ có client đang xem session đó.
+    fn cli_exes(&self) -> Vec<(&'static str, String)> { vec![("claude", self.cfg.claude.executable.clone()), ("codex", self.cfg.codex.executable.clone())] }
+    fn notify(&self, s: &Session, what: &str) {
+        let Some(focused) = self.focused else { return };
+        match self.cfg.notify.as_str() { "off" => return, "always" => {}, _ => if focused && !self.viewers(&s.provider, &s.native_session_id).is_empty() { return } }
+        let project = self.store.workspaces.projects.iter().find(|p| p.id == s.project_id).map(|p| p.name.clone())
+            .unwrap_or_else(|| std::path::Path::new(&s.cwd).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+        let title = format!("{project} · {} {what}", codex::label(&s.provider));
+        let body: String = s.title.chars().take(120).collect();
+        // Chuỗi đi qua argv, không nối vào AppleScript: tiêu đề session là văn bản tuỳ ý.
+        let mut c = std::process::Command::new("osascript");
+        c.args(["-e", "on run argv", "-e", "display notification (item 2 of argv) with title \"Dev Hub\" subtitle (item 1 of argv)", "-e", "end run", &title, &body]);
+        if cfg!(target_os = "macos") { tokio::task::spawn_blocking(move || { let _ = crate::agents::run(c, std::time::Duration::from_secs(5), false); }); }
+        else { tokio::task::spawn_blocking(move || { let mut n = std::process::Command::new("notify-send"); n.args([&title, &body]); let _ = crate::agents::run(n, std::time::Duration::from_secs(5), false); }); }
     }
     fn settle(&mut self, id: &str, allow: bool, answers: Option<Value>, expired: bool, from: Option<&str>) {
         let Some(p) = self.perms.remove(id) else { return };
@@ -797,6 +835,45 @@ impl Hub {
                 let _ = crate::store::write_atomic(&self.data.join("devhub").join("ports.json"), serde_json::to_string(&v).unwrap_or_default().as_bytes());
                 self.post(client, json!({"type":"portsChanged"}));
             }
+            "vpnUp" | "vpnDown" => {
+                let Some(spec) = m["name"].as_str().and_then(|n| self.cfg.vpn.iter().find(|v| v.name == n)).cloned() else { return Err("Unknown VPN.".into()) };
+                let otp = m["otp"].as_str().unwrap_or("").to_string();
+                if ty == "vpnUp" && !crate::vpn::is_otp(&otp) { return Err("OTP must be 4–8 digits.".into()); }
+                let (tx, client, up) = (self.tx.clone(), client.to_string(), ty == "vpnUp");
+                tokio::task::spawn_blocking(move || {
+                    let mut r = if up { crate::vpn::up(&spec, &otp) } else { crate::vpn::down(&spec) };
+                    r["type"] = json!("vpnDone"); r["name"] = json!(spec.name); r["verb"] = json!(if up { "up" } else { "down" });
+                    let _ = tx.send(Cmd::Post { client, msg: r });
+                });
+            }
+            "totpAdd" => {
+                let raw = m["uri"].as_str().unwrap_or("");
+                let mut e = crate::totp::parse(raw, "2FA")?;
+                if let Some(n) = m["name"].as_str().map(str::trim).filter(|n| !n.is_empty()) { e.name = n.chars().take(80).collect(); }
+                self.totp.push(e);
+                crate::totp::save(&self.data.join("devhub"), &self.totp)?;
+                self.post(client, json!({"type":"totpChanged"}));
+            }
+            "totpRemove" => {
+                let Some(i) = m["index"].as_u64().map(|i| i as usize).filter(|i| *i < self.totp.len()) else { return Ok(()) };
+                // Chỉ số có thể cũ (sheet mở trên máy khác): khớp thêm tên mới xoá.
+                if m["name"].as_str() != Some(self.totp[i].name.as_str()) { return Err("The 2FA list changed — reopen it.".into()); }
+                self.totp.remove(i);
+                crate::totp::save(&self.data.join("devhub"), &self.totp)?;
+                self.post(client, json!({"type":"totpChanged"}));
+            }
+            "cliUpdate" => {
+                let Some(d) = m["provider"].as_str().and_then(|p| self.cli_drifts.iter().find(|d| d["provider"] == p)).cloned() else { return Err("Nothing to update.".into()) };
+                let (tx, client, cmd) = (self.tx.clone(), client.to_string(), d["command"].as_str().unwrap_or("").to_string());
+                let (exes, dir) = (self.cli_exes(), self.data.join("devhub"));
+                tokio::task::spawn_blocking(move || {
+                    let (out, ok, timed) = crate::agents::run_sh(&cmd, &crate::config::home(), std::time::Duration::from_secs(300));
+                    let lines: Vec<&str> = out.lines().collect();
+                    let msg = json!({"type":"cliUpdated","provider":d["provider"],"ok":ok && !timed,"output":lines[lines.len().saturating_sub(8)..].join("\n")});
+                    let _ = tx.send(Cmd::Post { client, msg });
+                    let _ = tx.send(Cmd::CliDrifts(crate::cli::drifts(&dir, &exes, now_ms())));
+                });
+            }
             "agentAction" => {
                 let Some(spec) = m["name"].as_str().and_then(|n| self.cfg.agents.iter().find(|a| a.name == n)).cloned() else { return Err("Unknown agent.".into()) };
                 let verbs: &[&str] = match m["verb"].as_str() { Some("start") => &["start"], Some("stop") => &["stop"], Some("restart") => &["stop", "start"], Some("logs") => &["logs"], _ => return Ok(()) };
@@ -975,6 +1052,11 @@ impl Hub {
         self.ticks += 1;
         self.store.flush();
         if self.ticks % 5 == 0 { self.poll_git(); }
+        // Lần đầu sau 20 s (đừng tranh lúc khởi động), rồi mỗi giờ; registry thật chỉ hỏi 6 giờ/lần (cache).
+        if self.cfg.cli_update_check && (self.ticks == 20 || self.ticks % 3600 == 0) {
+            let (tx, exes, dir) = (self.tx.clone(), self.cli_exes(), self.data.join("devhub"));
+            tokio::task::spawn_blocking(move || { let _ = tx.send(Cmd::CliDrifts(crate::cli::drifts(&dir, &exes, now_ms()))); });
+        }
         if self.ticks % 60 == 0 {
             self.scan_history();
             // Mỗi process claude ~200 MB: thu hồi khi bỏ không. Còn task nền/lượt tự mở thì hẹn lại.

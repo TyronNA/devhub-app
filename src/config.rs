@@ -84,11 +84,15 @@ pub struct Config {
     pub agents: Vec<crate::agents::AgentSpec>,
     /// id Slack thô → tên đọc được.
     pub agent_names: std::collections::HashMap<String, String>,
+    pub vpn: Vec<crate::vpn::VpnSpec>,
+    /// `off` | `background` (cửa sổ không focus, hoặc không ai đang xem session đó) | `always`.
+    pub notify: String,
+    pub cli_update_check: bool,
 }
 impl Default for Config {
     fn default() -> Self {
         Self { passcode: String::new(), port: 39643, lan: false, max_concurrent_turns: 4, max_history_files: 1500, default_project: String::new(), claude: ClaudeConfig::default(),
-            codex: CodexConfig::default(), codex_biz: codex_biz_default(), agents: vec![], agent_names: Default::default() }
+            codex: CodexConfig::default(), codex_biz: codex_biz_default(), agents: vec![], agent_names: Default::default(), vpn: vec![], notify: "background".into(), cli_update_check: true }
     }
 }
 impl Config {
@@ -152,6 +156,13 @@ fn import_agents(cfg: &mut Config, v: &Value) {
         .filter(|a| a["name"].is_string() && a["cwd"].is_string()).filter_map(|a| serde_json::from_value(a).ok()).collect();
     cfg.agent_names = v.get("devHub.agentNames").and_then(|x| serde_json::from_value(x.clone()).ok()).unwrap_or_default();
 }
+fn import_misc(cfg: &mut Config, v: &Value) {
+    cfg.vpn = v.get("devHub.vpn.profiles").and_then(|x| x.as_array()).map(|a| a.iter()
+        .filter(|p| ["name", "up", "down", "status"].iter().all(|k| p[*k].as_str().map(|s| !s.trim().is_empty()).unwrap_or(false)))
+        .filter_map(|p| serde_json::from_value(p.clone()).ok()).collect()).unwrap_or_default();
+    if let Some(x) = v.get("devHub.notify").and_then(|x| x.as_str()) { cfg.notify = x.into(); }
+    if let Some(x) = v.get("devHub.cliUpdateCheck").and_then(|x| x.as_bool()) { cfg.cli_update_check = x; }
+}
 fn import_codex(cfg: &mut Config, v: &Value) {
     let s = |k: &str| v.get(k).and_then(|x| x.as_str()).map(String::from);
     let list = |k: &str| v.get(k).and_then(|x| x.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>());
@@ -169,7 +180,7 @@ fn import_codex(cfg: &mut Config, v: &Value) {
 
 fn import_vscode(cfg: &mut Config) -> bool {
     let Some(v) = vscode_settings_value() else { return false };
-    import_codex(cfg, &v); import_agents(cfg, &v);
+    import_codex(cfg, &v); import_agents(cfg, &v); import_misc(cfg, &v);
     let s = |k: &str| v.get(k).and_then(|x| x.as_str()).map(String::from);
     let c = &mut cfg.claude;
     if let Some(x) = s("devHub.mobile.passcode") { cfg.passcode = x; }
@@ -212,11 +223,12 @@ pub fn load(dir: &Path) -> Config {
             Ok(mut c) => {
                 // config.json có từ bản chỉ-Claude: khoá `codex` vắng ⇒ nhập một lần từ VS Code rồi ghi lại.
                 let raw = serde_json::from_str::<Value>(&clean).unwrap_or(Value::Null);
-                let (no_codex, no_agents) = (raw.get("codex").is_none(), raw.get("agents").is_none());
-                if no_codex || no_agents {
+                let (no_codex, no_agents, no_misc) = (raw.get("codex").is_none(), raw.get("agents").is_none(), raw.get("vpn").is_none());
+                if no_codex || no_agents || no_misc {
                     if let Some(v) = vscode_settings_value() {
                         if no_codex { import_codex(&mut c, &v); eprintln!("devhub: đã nhập cấu hình Codex từ VS Code"); }
                         if no_agents { import_agents(&mut c, &v); eprintln!("devhub: đã nhập {} agent từ VS Code", c.agents.len()); }
+                        if no_misc { import_misc(&mut c, &v); eprintln!("devhub: đã nhập {} VPN + notify từ VS Code", c.vpn.len()); }
                     }
                     save(&file, &c);
                 }

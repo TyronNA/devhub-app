@@ -20,7 +20,7 @@ fn open_external(origin: &str, url: &str) {
     let _ = std::process::Command::new(opener).arg(target).spawn();
 }
 
-pub fn run(url: String, origin: String, on_close: impl FnOnce() + 'static) -> ! {
+pub fn run(url: String, origin: String, on_focus: impl Fn(bool) + 'static, on_close: impl FnOnce() + 'static) -> ! {
     let event_loop = EventLoopBuilder::new().build();
     // WKWebView không tự có phím Cmd+C/V/Z/A: phải có menu Edit với item định sẵn.
     #[cfg(target_os = "macos")]
@@ -47,9 +47,10 @@ pub fn run(url: String, origin: String, on_close: impl FnOnce() + 'static) -> ! 
     let mut on_close = Some(on_close);
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
-        if let Event::WindowEvent { event: WindowEvent::CloseRequested, .. } = event {
-            if let Some(f) = on_close.take() { f(); }
-            *flow = ControlFlow::Exit;
+        match event {
+            Event::WindowEvent { event: WindowEvent::Focused(f), .. } => on_focus(f),
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => { if let Some(f) = on_close.take() { f(); } *flow = ControlFlow::Exit; }
+            _ => {}
         }
     })
 }

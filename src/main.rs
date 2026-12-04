@@ -5,6 +5,9 @@ mod hub;
 mod ports;
 mod git;
 mod agents;
+mod cli;
+mod totp;
+mod vpn;
 mod server;
 mod store;
 mod window;
@@ -46,7 +49,7 @@ fn main() {
     let (hub_tx, state, port) = rt.block_on(async {
         let hub_tx = hub::start(cfg.clone(), data.clone());
         let token = server::load_token(&data.join("devhub"));
-        let state = server::AppState::new(hub_tx.clone(), token, cfg.passcode.clone(), hub::attachment_dir(&data));
+        let state = server::AppState::new(hub_tx.clone(), token, data.join("devhub").join("mobile-token"), cfg.passcode.clone(), hub::attachment_dir(&data));
         let host = if lan { "0.0.0.0" } else { "127.0.0.1" };
         let listener = match tokio::net::TcpListener::bind((host, cfg.port)).await {
             Ok(l) => l,
@@ -60,6 +63,7 @@ fn main() {
     eprintln!("devhub: http://127.0.0.1:{port}  (data: {})", data.display());
     if lan { if let Some(ip) = lan_ip() { eprintln!("devhub: điện thoại → http://{ip}:{port}"); } }
 
+    let focus_tx = hub_tx.clone();
     let shutdown = move |rt: &tokio::runtime::Runtime| {
         rt.block_on(async {
             let (tx, rx) = tokio::sync::oneshot::channel();
@@ -76,5 +80,5 @@ fn main() {
     let key = uuid::Uuid::new_v4().simple().to_string();
     *state.desktop_key.lock().unwrap() = Some(key.clone());
     let origin = format!("http://127.0.0.1:{port}");
-    window::run(format!("{origin}/api/desktop?k={key}"), origin, move || shutdown(&rt));
+    window::run(format!("{origin}/api/desktop?k={key}"), origin, move |f| { let _ = focus_tx.send(hub::Cmd::Focus(f)); }, move || shutdown(&rt));
 }

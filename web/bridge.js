@@ -81,6 +81,10 @@
       if(x.type==='portsChanged'){pickPorts();return;}
       if(x.type==='portKilled'){portKilled(x);return;}
       if(x.type==='agentDone'){agentDone(x);return;}
+      if(x.type==='vpnDone'){vpnDone(x);return;}
+      if(x.type==='totpChanged'){pickTotp();return;}
+      if(x.type==='cliUpdates'){cliDrifts=x.drifts||[];markMore();return;}
+      if(x.type==='cliUpdated'){pickMore((x.ok?'\u2713 ':'\u2717 ')+x.provider+(x.ok?' updated':' update failed')+(x.output?' \u2014 '+x.output.split('\n').slice(-2).join(' '):''));return;}
       if(x.type==='workspaceAdded'||x.type==='projectAdded'){var cb=afterAdd;afterAdd=null;if(cb)cb(x);return;}
       inbound(x);
     };
@@ -245,6 +249,7 @@
     tools.appendChild(headBtn('\uD83D\uDCC1','Projects',function(){settle(false);manageProjects();}));
     tools.appendChild(headBtn('\uD83D\uDD0C','Ports',function(){settle(false);pickPorts();}));
     tools.appendChild(headBtn('\uD83E\uDD16','Agents',function(){settle(false);pickAgents();}));
+    var more=headBtn('\u2699','VPN, 2FA, updates',function(){settle(false);pickMore();});more.id='more-btn';tools.appendChild(more);markMore();
     tools.appendChild(headBtn('+','New chat',function(){settle(false);POST({type:'newTab'});}));
     head.appendChild(tools); return head;
   }
@@ -480,6 +485,62 @@
       if(rows.length>limit)items.push({label:'Show more\u2026',more:true});
       openSheet(a.name+' \u00B7 threads',items,function(it){if(it.more)agentThreads(a,limit+30);else copyText('Thread id',it.id);},false,d.error||(rows.length?'Tap a thread to copy its id.':''));
     }).catch(function(){inbound({type:'error',message:'Could not read threads.'});});
+  }
+  /** Badge trên ⚙ khi có CLI tụt version — chỗ duy nhất app nhắc chuyện này, nên phải thấy mà không cần mở. */
+  var cliDrifts=[];
+  function markMore(){var b=document.getElementById('more-btn');if(b)b.textContent=cliDrifts.length?'\u2699\u2191':'\u2699';}
+  function pickMore(note){
+    var items=[{label:'VPN',value:'vpn'},{label:'2FA codes',value:'totp'}];
+    cliDrifts.forEach(function(d){items.push({label:'Update '+d.provider+' CLI',description:d.installed+' \u2192 '+d.latest,value:'cli',drift:d});});
+    items.push({label:'Sign out other devices\u2026',description:'every other phone/browser must enter the passcode again',value:'rotate'});
+    openSheet('More',items,function(it){
+      if(it.value==='vpn')pickVpn();else if(it.value==='totp')pickTotp();
+      // Không tự chạy npm: lệnh cài global phải được nhìn thấy trước khi chạy.
+      else if(it.value==='cli')openSheet('Run this?',[{label:it.drift.command,description:'runs in a login shell; may take a minute',value:'yes'},{label:'Copy command',value:'copy'},{label:'Cancel',value:'no'}],function(k){
+        if(k.value==='yes')POST({type:'cliUpdate',provider:it.drift.provider});else if(k.value==='copy')copyText('Command',it.drift.command);},true);
+      else if(it.value==='rotate')openSheet('Sign out every other device?',[{label:'Sign out others',description:'this window stays signed in',value:'yes'},{label:'Cancel',value:'no'}],function(k){
+        if(k.value!=='yes')return;
+        fetch('/api/rotate-token?c='+encodeURIComponent(clientId||''),{method:'POST'}).then(function(r){pickMore(r.status===204?'\u2713 Other devices signed out':'\u2717 Could not rotate ('+r.status+')');});
+      });
+    },false,note);
+  }
+  function pickVpn(note){
+    fetch('/api/vpn').then(function(r){return r.json();}).then(function(d){
+      var items=(d.vpn||[]).map(function(v){return {label:(v.connected?'\uD83D\uDEE1 ':'\u25CB ')+v.name,description:v.detail,v:v};});
+      openSheet('VPN',items,function(it){
+        var v=it.v;
+        if(v.connected){openSheet('Disconnect '+v.name+'?',[{label:'Disconnect',value:'yes'},{label:'Cancel',value:'no'}],function(k){if(k.value==='yes'){POST({type:'vpnDown',name:v.name});pickVpn('Disconnecting '+v.name+'\u2026');}});return;}
+        openInput(v.name+' \u2014 OTP','','6 digits from the authenticator',function(otp){
+          otp=(otp||'').trim();if(!/^\d{4,8}$/.test(otp)){pickVpn('\u2717 OTP must be 4\u20138 digits');return;}
+          POST({type:'vpnUp',name:v.name,otp:otp});pickVpn('Connecting '+v.name+'\u2026 (up to a minute)');
+        });
+      },false,note||(items.length?'':'Add profiles under "vpn" in config.json.'));
+    }).catch(function(){inbound({type:'error',message:'Could not read VPN status.'});});
+  }
+  function vpnDone(x){
+    var st=x.status||{};
+    pickVpn((x.ok?'\u2713 ':'\u2717 ')+x.name+' '+x.verb+' \u2014 '+(st.detail||'')+(x.warning?'\n\u26A0 '+x.warning:'')+(!x.ok&&x.output?'\n'+x.output:''));
+  }
+  /** Mã tính ở host (secret không bao giờ xuống trình duyệt). Sheet tự mở lại khi mã sớm nhất hết hạn — nếu nó vẫn đang mở. */
+  var totpTimer=null;
+  function pickTotp(note){
+    clearTimeout(totpTimer);
+    fetch('/api/totp').then(function(r){return r.json();}).then(function(d){
+      var es=d.entries||[],at=Date.now();
+      var items=es.map(function(e){var c=e.code,h=Math.ceil(c.length/2);return {label:e.name,description:c.slice(0,h)+' '+c.slice(h)+' \u00B7 '+e.left+'s',e:e};});
+      items.push({label:'+ Add\u2026',value:'add'});if(es.length)items.push({label:'Remove\u2026',value:'remove'});
+      openSheet('2FA',items,function(it){
+        clearTimeout(totpTimer);
+        if(it.value==='add'){openInput('Paste otpauth:// link or base32 secret','','otpauth://totp/\u2026',function(raw){if(!raw.trim())return;
+          openInput('Name','','e.g. Duy T\u00E2n VPN',function(name){POST({type:'totpAdd',uri:raw,name:name});});});return;}
+        if(it.value==='remove'){openSheet('Remove which?',es.map(function(e){return {label:e.name,e:e};}),function(r){
+          openSheet('Remove "'+r.e.name+'"? Its secret is deleted.',[{label:'Remove',value:'yes'},{label:'Cancel',value:'no'}],function(k){if(k.value==='yes')POST({type:'totpRemove',index:r.e.index,name:r.e.name});});});return;}
+        // Còn ≤3 s thì copy mã kế tiếp: dán sau 1–2 s vẫn còn hiệu lực.
+        var left=it.e.left-Math.floor((Date.now()-at)/1000);copyText('Code',left<=3?it.e.next:it.e.code);pickTotp('\u2713 '+it.e.name+' copied');
+      },false,note||(es.length?'Tap to copy.':''));
+      if(es.length){var min=Math.min.apply(null,es.map(function(e){return e.left;}));
+        totpTimer=setTimeout(function(){var h=sheet&&!sheet.hidden&&sheet.querySelector('.sheet-head');if(h&&h.firstChild&&h.firstChild.nodeValue==='2FA')pickTotp();},min*1000+150);}
+    }).catch(function(){inbound({type:'error',message:'Could not read 2FA codes.'});});
   }
   /** Nhảy sang session đang chạy kế tiếp/trước đó (vòng). */
   function cycleRunning(dir){
