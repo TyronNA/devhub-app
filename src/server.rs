@@ -1,0 +1,279 @@
+//! HTTP: đúng protocol của `mobileServer.ts` (SSE xuống, POST lên) để `bridge.js` + `chat.js` chạy
+//! nguyên xi — cửa sổ desktop và điện thoại là CÙNG một trang. Passcode là cửa duy nhất; cửa sổ
+//! desktop vào bằng khoá dùng-một-lần chỉ nhận từ loopback.
+use crate::hub::Cmd;
+use axum::body::Body;
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Query, State};
+use axum::http::{header, HeaderMap, Method, StatusCode, Uri};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use base64::Engine;
+use futures_util::stream::{self, Stream};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use tokio::sync::oneshot;
+
+const CHAT_JS: &str = include_str!("../web/chat.js");
+const CHAT_CSS: &str = include_str!("../web/chat.css");
+const BRIDGE_JS: &str = include_str!("../web/bridge.js");
+const MOBILE_CSS: &str = include_str!("../web/mobile.css");
+const DESKTOP_CSS: &str = include_str!("../web/desktop.css");
+const BODY: &str = include_str!("../web/body.html");
+const KEYPAD_PIN: &str = include_str!("../web/keypad-pin.html");
+const KEYPAD_TEXT: &str = include_str!("../web/keypad-text.html");
+const COOKIE: &str = "devhub_mobile";
+/// Mọi thứ trang nạp đều same-origin ⇒ `'self'` là đủ, không `'unsafe-inline'`.
+const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const MAX_BODY: usize = 16 * 1024 * 1024;
+
+pub fn build_id() -> &'static str {
+    static ID: OnceLock<String> = OnceLock::new();
+    ID.get_or_init(|| { let mut h = sha1_smol::Sha1::new(); for s in [CHAT_JS, CHAT_CSS, BRIDGE_JS, MOBILE_CSS, DESKTOP_CSS] { h.update(s.as_bytes()); h.update(b"\0"); } h.digest().to_string()[..12].to_string() })
+}
+/// ĐÚNG 4 số, HOẶC 8+ ký tự không trắng — bàn số tự gửi khi đủ 4.
+pub fn passcode_ok(p: &str) -> bool { (p.len() == 4 && p.bytes().all(|b| b.is_ascii_digit())) || (p.chars().count() >= 8 && p.len() <= 128 && !p.chars().any(char::is_whitespace)) }
+
+pub struct AppState {
+    pub hub: UnboundedSender<Cmd>,
+    pub token: String,
+    pub passcode: String,
+    pub desktop_key: Mutex<Option<String>>,
+    attempts: Mutex<HashMap<String, (u32, u128)>>,
+    roots: Vec<PathBuf>,
+}
+
+fn now() -> u128 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0) }
+fn eq_ct(a: &[u8], b: &[u8]) -> bool { a.len() == b.len() && a.iter().zip(b).fold(0u8, |x, (p, q)| x | (p ^ q)) == 0 }
+
+/// Token là giá trị cookie và phải SỐNG QUA restart — không thì mọi PWA bị đá ra mỗi lần mở app.
+pub fn load_token(dir: &Path) -> String {
+    let f = dir.join("mobile-token");
+    if let Ok(t) = std::fs::read_to_string(&f) { let t = t.trim().to_string(); if t.len() >= 24 && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') { return t; } }
+    let t = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(rand::random::<[u8; 24]>());
+    let _ = crate::store::write_atomic(&f, t.as_bytes());
+    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)); }
+    t
+}
+
+impl AppState {
+    pub fn new(hub: UnboundedSender<Cmd>, token: String, passcode: String, attachments: PathBuf) -> Arc<AppState> {
+        let mut roots = vec![];
+        let home = crate::config::home();
+        for p in [home.clone(), PathBuf::from("/tmp"), std::env::temp_dir(), attachments, crate::claude::parser::tool_image_dir()] {
+            roots.push(p.clone()); if let Ok(r) = std::fs::canonicalize(&p) { roots.push(r); }
+        }
+        Arc::new(AppState { hub, token, passcode, desktop_key: Mutex::new(None), attempts: Mutex::new(HashMap::new()), roots })
+    }
+    fn authed(&self, h: &HeaderMap) -> bool {
+        let Some(c) = h.get(header::COOKIE).and_then(|v| v.to_str().ok()) else { return false };
+        c.split(';').map(str::trim).filter_map(|s| s.strip_prefix(&format!("{COOKIE}="))).any(|v| eq_ct(v.as_bytes(), self.token.as_bytes()))
+    }
+    /// Trang lạ (DNS rebinding/CSRF) gửi Origin khác Host ⇒ chặn. Không có Origin = không phải browser.
+    fn same_origin(h: &HeaderMap) -> bool {
+        let Some(o) = h.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else { return true };
+        if o == "null" { return true; }
+        let host = o.split("://").nth(1).unwrap_or("");
+        [header::HOST.as_str(), "x-forwarded-host"].iter().filter_map(|k| h.get(*k).and_then(|v| v.to_str().ok())).any(|x| x == host)
+    }
+    fn cookie(&self, secure: bool) -> String { format!("{COOKIE}={}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000{}", self.token, if secure { "; Secure" } else { "" }) }
+}
+
+fn text(status: StatusCode, body: &str) -> Response { (status, [(header::CONTENT_TYPE, "text/plain; charset=utf-8")], body.to_string()).into_response() }
+fn asset(body: &'static str, ty: &'static str) -> Response { ([(header::CONTENT_TYPE, ty), (header::CACHE_CONTROL, "no-store")], body).into_response() }
+
+pub fn router(st: Arc<AppState>) -> Router {
+    Router::new()
+        .route("/", get(index)).route("/index.html", get(index))
+        .route("/api/login", post(login))
+        .route("/api/desktop", get(desktop))
+        .route("/manifest.webmanifest", get(manifest))
+        .route("/assets/{name}", get(assets))
+        .route("/api/stream", get(stream_route))
+        .route("/api/file", get(file))
+        .route("/api/sessions", get(sessions))
+        .route("/api/choices", get(choices))
+        .route("/api/msg", post(msg))
+        .layer(DefaultBodyLimit::max(MAX_BODY))
+        .layer(axum::middleware::from_fn(guard))
+        .with_state(st)
+}
+
+async fn guard(method: Method, h: HeaderMap, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let _ = method;
+    if !AppState::same_origin(&h) { return text(StatusCode::FORBIDDEN, "Dev Hub: cross-origin request refused."); }
+    next.run(req).await
+}
+
+async fn index(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
+    if !st.authed(&h) {
+        let pin = st.passcode.len() == 4;
+        let nonce = base64::engine::general_purpose::STANDARD.encode(rand::random::<[u8; 16]>());
+        let html = (if pin { KEYPAD_PIN } else { KEYPAD_TEXT }).replace("{{NONCE}}", &nonce);
+        let csp = format!("default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+        return ([(header::CONTENT_TYPE, "text/html; charset=utf-8".to_string()), (header::CACHE_CONTROL, "no-store".into()), (header::CONTENT_SECURITY_POLICY, csp), (header::REFERRER_POLICY, "no-referrer".into())], html).into_response();
+    }
+    let html = format!(concat!(
+        "<!doctype html><html><head><meta charset=\"UTF-8\"><title>Dev Hub</title><meta name=\"devhub-build\" content=\"{}\">",
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content\">",
+        "<meta name=\"referrer\" content=\"no-referrer\"><meta name=\"apple-mobile-web-app-capable\" content=\"yes\">",
+        "<meta name=\"apple-mobile-web-app-status-bar-style\" content=\"default\">",
+        "<meta name=\"theme-color\" content=\"#f6f6f6\" media=\"(prefers-color-scheme: light)\"><meta name=\"theme-color\" content=\"#181818\" media=\"(prefers-color-scheme: dark)\">",
+        "<link rel=\"manifest\" href=\"/manifest.webmanifest\" crossorigin=\"use-credentials\">",
+        "<link rel=\"stylesheet\" href=\"/assets/chat.css\"><link rel=\"stylesheet\" href=\"/assets/mobile.css\"><link rel=\"stylesheet\" href=\"/assets/desktop.css\">",
+        "</head><body><div class=\"ios-top-edge\" aria-hidden=\"true\"></div>{}<div id=\"sheet\" hidden></div>",
+        // bridge PHẢI chạy trước: chat.js gọi acquireVsCodeApi() ngay dòng 1.
+        "<script src=\"/assets/bridge.js\"></script><script src=\"/assets/chat.js\"></script></body></html>"), build_id(), BODY);
+    ([(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-store"), (header::CONTENT_SECURITY_POLICY, CSP), (header::X_CONTENT_TYPE_OPTIONS, "nosniff"), (header::REFERRER_POLICY, "no-referrer")], html).into_response()
+}
+
+/// 4 số = 10.000 tổ hợp và cửa này mở ra một shell: lockout tăng gấp đôi sau 5 lần sai.
+async fn login(State(st): State<Arc<AppState>>, ConnectInfo(addr): ConnectInfo<SocketAddr>, h: HeaderMap, body: axum::body::Bytes) -> Response {
+    let who = addr.ip().to_string();
+    let locked = |st: &AppState| { let a = st.attempts.lock().unwrap(); a.get(&who).map(|(_, until)| until.saturating_sub(now())).unwrap_or(0) };
+    let wait = locked(&st);
+    if wait > 0 { return (StatusCode::TOO_MANY_REQUESTS, Json(json!({"error":"locked","retryAfter":wait.div_ceil(1000)}))).into_response(); }
+    let code = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["code"].as_str().map(String::from)).unwrap_or_default();
+    if !(passcode_ok(&st.passcode) && eq_ct(code.as_bytes(), st.passcode.as_bytes())) {
+        { let mut a = st.attempts.lock().unwrap(); let e = a.entry(who.clone()).or_insert((0, 0)); e.0 += 1;
+          if e.0 > 5 { e.1 = now() + (30_000u128 << (e.0 - 6).min(5)).min(15 * 60_000); } }
+        eprintln!("devhub: login bị từ chối từ {who}");
+        let left = locked(&st);
+        return if left > 0 { (StatusCode::TOO_MANY_REQUESTS, Json(json!({"error":"locked","retryAfter":left.div_ceil(1000)}))).into_response() }
+            else { (StatusCode::UNAUTHORIZED, Json(json!({"error":"bad code"}))).into_response() };
+    }
+    st.attempts.lock().unwrap().remove(&who);
+    let secure = h.get("x-forwarded-proto").and_then(|v| v.to_str().ok()).map(|v| v.contains("https")).unwrap_or(false);
+    (StatusCode::NO_CONTENT, [(header::SET_COOKIE, st.cookie(secure)), (header::CACHE_CONTROL, "no-store".into())]).into_response()
+}
+
+/// Cửa sổ desktop: khoá dùng một lần, chỉ từ loopback. Đổi lấy cookie rồi về `/`.
+async fn desktop(State(st): State<Arc<AppState>>, ConnectInfo(addr): ConnectInfo<SocketAddr>, Query(q): Query<HashMap<String, String>>) -> Response {
+    let ok = addr.ip().is_loopback() && { let mut k = st.desktop_key.lock().unwrap(); let hit = k.as_deref().map(|x| eq_ct(x.as_bytes(), q.get("k").map(|s| s.as_bytes()).unwrap_or(b""))).unwrap_or(false); if hit { *k = None; } hit };
+    if !ok { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad desktop key."); }
+    (StatusCode::FOUND, [(header::SET_COOKIE, st.cookie(false)), (header::LOCATION, "/".into())]).into_response()
+}
+
+async fn manifest(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
+    if !st.authed(&h) { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad or missing token."); }
+    ([(header::CONTENT_TYPE, "application/manifest+json")], json!({"name":"Dev Hub","short_name":"Dev Hub","start_url":"/","scope":"/","display":"standalone","orientation":"portrait","background_color":"#181818","theme_color":"#181818"}).to_string()).into_response()
+}
+
+async fn assets(State(st): State<Arc<AppState>>, h: HeaderMap, axum::extract::Path(name): axum::extract::Path<String>) -> Response {
+    if !st.authed(&h) { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad or missing token."); }
+    match name.as_str() {
+        "chat.js" => asset(CHAT_JS, "application/javascript; charset=utf-8"), "bridge.js" => asset(BRIDGE_JS, "application/javascript; charset=utf-8"),
+        "chat.css" => asset(CHAT_CSS, "text/css; charset=utf-8"), "mobile.css" => asset(MOBILE_CSS, "text/css; charset=utf-8"), "desktop.css" => asset(DESKTOP_CSS, "text/css; charset=utf-8"),
+        _ => text(StatusCode::NOT_FOUND, "no such asset"),
+    }
+}
+
+/// Stream SSE gắn guard: trình duyệt đóng ⇒ stream bị drop ⇒ hub biết client đã đi.
+struct Gone(UnboundedSender<Cmd>, String);
+impl Drop for Gone { fn drop(&mut self) { let _ = self.0.send(Cmd::Disconnect { id: self.1.clone() }); } }
+
+async fn stream_route(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
+    if !st.authed(&h) { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad or missing token."); }
+    let (tx, rx) = unbounded_channel::<String>();
+    let (rtx, rrx) = oneshot::channel();
+    if st.hub.send(Cmd::Connect { tx, reply: rtx }).is_err() { return text(StatusCode::SERVICE_UNAVAILABLE, "hub down"); }
+    let Ok(id) = rrx.await else { return text(StatusCode::SERVICE_UNAVAILABLE, "hub down") };
+    let s: std::pin::Pin<Box<dyn Stream<Item = Result<Event, Infallible>> + Send>> = Box::pin(stream::unfold((rx, Gone(st.hub.clone(), id)), |(mut rx, g): (UnboundedReceiver<String>, Gone)| async move {
+        rx.recv().await.map(|m| (Ok(Event::default().data(m)), (rx, g)))
+    }));
+    // Ping giữ ống mở qua proxy và cho client biết server còn sống.
+    let mut r = Sse::new(s).keep_alive(KeepAlive::new().interval(std::time::Duration::from_secs(25)).text("ping")).into_response();
+    r.headers_mut().insert(header::CACHE_CONTROL, "no-store, no-transform".parse().unwrap());
+    r.headers_mut().insert("x-accel-buffering", "no".parse().unwrap());
+    r
+}
+
+async fn ask<T>(st: &AppState, f: impl FnOnce(oneshot::Sender<T>) -> Cmd) -> Option<T> { let (tx, rx) = oneshot::channel(); st.hub.send(f(tx)).ok()?; rx.await.ok() }
+
+async fn sessions(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
+    if !st.authed(&h) { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad or missing token."); }
+    match ask(&st, |reply| Cmd::Sessions { reply }).await { Some(v) => ([(header::CACHE_CONTROL, "no-store")], Json(v)).into_response(), None => text(StatusCode::SERVICE_UNAVAILABLE, "hub down") }
+}
+async fn choices(State(st): State<Arc<AppState>>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
+    if !st.authed(&h) { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad or missing token."); }
+    let (client, kind) = (q.get("c").cloned().unwrap_or_default(), q.get("kind").cloned().unwrap_or_default());
+    match ask(&st, |reply| Cmd::Choices { client, kind, reply }).await { Some(v) => ([(header::CACHE_CONTROL, "no-store")], Json(v)).into_response(), None => text(StatusCode::SERVICE_UNAVAILABLE, "hub down") }
+}
+async fn msg(State(st): State<Arc<AppState>>, h: HeaderMap, Query(q): Query<HashMap<String, String>>, body: axum::body::Bytes) -> Response {
+    if !st.authed(&h) { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad or missing token."); }
+    let body: Value = serde_json::from_slice(&body).unwrap_or(json!({}));
+    let client = q.get("c").cloned().unwrap_or_default();
+    match ask(&st, |reply| Cmd::Msg { client, body, reply }).await {
+        Some(true) => Json(json!({"ok":true})).into_response(),
+        // 409 = server đã quên client này (restart): bridge nối lại rồi gửi lại.
+        _ => text(StatusCode::CONFLICT, "stale client — reload"),
+    }
+}
+
+const MEDIA: [(&str, &str); 9] = [(".png", "image/png"), (".jpg", "image/jpeg"), (".jpeg", "image/jpeg"), (".gif", "image/gif"), (".webp", "image/webp"), (".mp4", "video/mp4"), (".m4v", "video/mp4"), (".mov", "video/quicktime"), (".webm", "video/webm")];
+fn mime_of(p: &Path) -> Option<&'static str> { let n = p.to_string_lossy().to_lowercase(); MEDIA.iter().find(|(e, _)| n.ends_with(e)).map(|(_, m)| *m) }
+
+/// Gốc rộng (`~`, tmp) CHỈ an toàn nhờ chốt đuôi media — chốt hai lần, trước và sau realpath,
+/// để `x.png` symlink sang `~/.ssh/id_rsa` chết ở đây.
+pub fn media_path(roots: &[PathBuf], raw: &str) -> Result<PathBuf, StatusCode> {
+    let p = PathBuf::from(raw);
+    if !p.is_absolute() || raw.split('/').any(|c| c == "..") { return Err(StatusCode::FORBIDDEN); }
+    let ok = |f: &Path| mime_of(f).is_some() && roots.iter().any(|r| f.starts_with(r));
+    if !ok(&p) { return Err(StatusCode::FORBIDDEN); }
+    let real = std::fs::canonicalize(&p).map_err(|_| StatusCode::NOT_FOUND)?;
+    if !ok(&real) { return Err(StatusCode::FORBIDDEN); }
+    Ok(real)
+}
+
+async fn file(State(st): State<Arc<AppState>>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
+    if !st.authed(&h) { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad or missing token."); }
+    let raw = match q.get("f").filter(|s| !s.is_empty()) {
+        Some(f) => f.clone(),
+        None => match base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(q.get("p").map(|s| s.trim_end_matches('=')).unwrap_or("")).ok().and_then(|b| String::from_utf8(b).ok()) { Some(s) => s, None => return text(StatusCode::BAD_REQUEST, "bad path") },
+    };
+    let real = match media_path(&st.roots, &raw) { Ok(p) => p, Err(c) => return text(c, if c == StatusCode::NOT_FOUND { "gone" } else { "not a media file inside the media roots" }) };
+    let ty = mime_of(&real).unwrap_or("application/octet-stream");
+    let Ok(bytes) = tokio::fs::read(&real).await else { return text(StatusCode::NOT_FOUND, "gone") };
+    let size = bytes.len();
+    // Ảnh tool tên theo sha1 nội dung ⇒ không bao giờ đổi, cache hẳn.
+    let hashed = real.starts_with(std::fs::canonicalize(crate::claude::parser::tool_image_dir()).unwrap_or_default()) && real.parent().is_some();
+    let cache = if hashed { "private, max-age=31536000, immutable" } else { "private, max-age=600" };
+    // Safari không phát <video> nếu không có 206 cho Range — kể cả file nhỏ.
+    let range = h.get(header::RANGE).and_then(|v| v.to_str().ok()).and_then(|r| r.strip_prefix("bytes=")).and_then(|r| r.split_once('-'));
+    if let Some((a, b)) = range {
+        if size == 0 { return (StatusCode::RANGE_NOT_SATISFIABLE, [(header::CONTENT_RANGE, format!("bytes */{size}"))]).into_response(); }
+        let (start, end) = if a.is_empty() { (size.saturating_sub(b.parse().unwrap_or(0)), size - 1) } else { (a.parse().unwrap_or(0), b.parse().map(|x: usize| x.min(size - 1)).unwrap_or(size - 1)) };
+        if start > end || start >= size { return (StatusCode::RANGE_NOT_SATISFIABLE, [(header::CONTENT_RANGE, format!("bytes */{size}"))]).into_response(); }
+        return Response::builder().status(StatusCode::PARTIAL_CONTENT).header(header::CONTENT_TYPE, ty).header(header::ACCEPT_RANGES, "bytes").header(header::CACHE_CONTROL, cache)
+            .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}")).body(Body::from(bytes[start..=end].to_vec())).unwrap();
+    }
+    Response::builder().header(header::CONTENT_TYPE, ty).header(header::ACCEPT_RANGES, "bytes").header(header::CACHE_CONTROL, cache).body(Body::from(bytes)).unwrap()
+}
+
+#[allow(dead_code)]
+fn _uri(_: Uri) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn passcode() { assert!(passcode_ok("1234")); assert!(!passcode_ok("230")); assert!(passcode_ok("abcdefgh")); assert!(!passcode_ok("abc defgh")); }
+    #[test]
+    fn media_chan_duoi_va_symlink() {
+        let d = std::env::temp_dir().join(format!("dh-test-{}", std::process::id())); std::fs::create_dir_all(&d).unwrap();
+        let secret = d.join("secret.txt"); std::fs::write(&secret, "x").unwrap();
+        let link = d.join("x.png"); let _ = std::fs::remove_file(&link); std::os::unix::fs::symlink(&secret, &link).unwrap();
+        let roots = vec![std::fs::canonicalize(&d).unwrap(), d.clone()];
+        assert_eq!(media_path(&roots, secret.to_str().unwrap()), Err(StatusCode::FORBIDDEN));
+        assert_eq!(media_path(&roots, link.to_str().unwrap()), Err(StatusCode::FORBIDDEN));
+        let real = d.join("ok.png"); std::fs::write(&real, "p").unwrap();
+        assert!(media_path(&roots, real.to_str().unwrap()).is_ok());
+        assert_eq!(media_path(&roots, "/etc/../etc/a.png"), Err(StatusCode::FORBIDDEN));
+    }
+}

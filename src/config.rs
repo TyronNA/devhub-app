@@ -1,0 +1,159 @@
+//! Cấu hình: `config.json` trong data dir. Lần chạy đầu nhập các khoá `devHub.*` từ settings.json
+//! của VS Code — người dùng chuyển sang từ extension không phải khai lại wrapper/acc/passcode.
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ClaudeConfig {
+    pub executable: String,
+    pub permission_mode: String,
+    pub model: String,
+    pub effort: String,
+    pub models: Vec<String>,
+    pub append_system_prompt: String,
+    pub auto_compact: String,
+    pub prompt_cache_ttl: String,
+    /// `strict` = `--strict-mcp-config`: mỗi process claude khỏi tự dựng cây MCP riêng.
+    pub mcp: String,
+    pub artifacts: bool,
+    pub idle_minutes: u64,
+    pub alt_account_file: String,
+    pub alt_account_name: String,
+    pub default_account_name: String,
+}
+impl Default for ClaudeConfig {
+    fn default() -> Self {
+        Self {
+            executable: "claude".into(), permission_mode: String::new(), model: "opus".into(), effort: "medium".into(),
+            models: vec!["opus".into(), "sonnet".into(), "haiku".into(), "fable".into()],
+            append_system_prompt: "Before starting a group of tool calls, say in one short line what you are about to do. Keep it to one line, skip it for a single trivial call, and do not restate it afterwards.".into(),
+            auto_compact: "auto".into(), prompt_cache_ttl: String::new(), mcp: "inherit".into(), artifacts: true, idle_minutes: 30,
+            alt_account_file: String::new(), alt_account_name: "Alt".into(), default_account_name: "Default".into(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Config {
+    pub passcode: String,
+    /// Khác port của extension (39642) để hai bản chạy song song trong lúc chuyển.
+    pub port: u16,
+    pub lan: bool,
+    pub max_concurrent_turns: usize,
+    pub max_history_files: usize,
+    pub claude: ClaudeConfig,
+}
+impl Default for Config {
+    fn default() -> Self {
+        Self { passcode: String::new(), port: 39643, lan: false, max_concurrent_turns: 4, max_history_files: 1500, claude: ClaudeConfig::default() }
+    }
+}
+
+pub fn home() -> PathBuf { PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into())) }
+pub fn expand_home(p: &str) -> PathBuf {
+    if p == "~" { home() } else if let Some(rest) = p.strip_prefix("~/") { home().join(rest) } else { PathBuf::from(p) }
+}
+
+pub fn data_dir() -> PathBuf {
+    if let Ok(d) = std::env::var("DEVHUB_DATA_DIR") { return PathBuf::from(d); }
+    if cfg!(target_os = "macos") { home().join("Library/Application Support/devhub") }
+    else { std::env::var("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|_| home().join(".local/share")).join("devhub") }
+}
+
+/// globalStorage của extension cũ — nguồn import workspaces/sessions lần đầu.
+pub fn vscode_storage() -> PathBuf {
+    if cfg!(target_os = "macos") { home().join("Library/Application Support/Code/User/globalStorage/local-devhub.dev-hub-claude-codex") }
+    else { home().join(".config/Code/User/globalStorage/local-devhub.dev-hub-claude-codex") }
+}
+fn vscode_settings() -> PathBuf {
+    if cfg!(target_os = "macos") { home().join("Library/Application Support/Code/User/settings.json") }
+    else { home().join(".config/Code/User/settings.json") }
+}
+
+/// settings.json của VS Code là JSONC: comment + dấu phẩy thừa. Bỏ cả hai, chừa chuỗi nguyên vẹn.
+pub fn strip_jsonc(src: &str) -> String {
+    let b = src.as_bytes(); let mut out: Vec<u8> = Vec::with_capacity(b.len()); let mut i = 0; let mut in_str = false;
+    while i < b.len() {
+        let c = b[i];
+        if in_str {
+            out.push(c);
+            if c == b'\\' && i + 1 < b.len() { out.push(b[i + 1]); i += 2; continue; }
+            if c == b'"' { in_str = false; }
+            i += 1; continue;
+        }
+        if c == b'"' { in_str = true; out.push(c); i += 1; continue; }
+        if c == b'/' && b.get(i + 1) == Some(&b'/') { while i < b.len() && b[i] != b'\n' { i += 1; } continue; }
+        if c == b'/' && b.get(i + 1) == Some(&b'*') { i += 2; while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') { i += 1; } i += 2; continue; }
+        if c == b',' {
+            let mut j = i + 1; while j < b.len() && b[j].is_ascii_whitespace() { j += 1; }
+            if j < b.len() && (b[j] == b'}' || b[j] == b']') { i += 1; continue; }
+        }
+        out.push(c); i += 1;
+    }
+    // Chỉ bỏ byte ASCII, byte đa-byte đi nguyên ⇒ vẫn là UTF-8 hợp lệ.
+    String::from_utf8(out).unwrap_or_default()
+}
+
+fn import_vscode(cfg: &mut Config) -> bool {
+    let Ok(text) = std::fs::read_to_string(vscode_settings()) else { return false };
+    let Ok(v) = serde_json::from_str::<Value>(&strip_jsonc(&text)) else { return false };
+    let s = |k: &str| v.get(k).and_then(|x| x.as_str()).map(String::from);
+    let c = &mut cfg.claude;
+    if let Some(x) = s("devHub.mobile.passcode") { cfg.passcode = x; }
+    // Extension mặc định `lan: true` khi bật mobile; settings không ghi khoá thì vẫn là đang mở LAN.
+    let enabled = v.get("devHub.mobile.enabled").and_then(|x| x.as_bool()).unwrap_or(false);
+    cfg.lan = enabled && v.get("devHub.mobile.lan").and_then(|x| x.as_bool()).unwrap_or(true);
+    if let Some(x) = v.get("devHub.maxConcurrentTurns").and_then(|x| x.as_u64()) { cfg.max_concurrent_turns = x as usize; }
+    if let Some(x) = s("devHub.claude.executable") { c.executable = x; }
+    if let Some(x) = s("devHub.claude.permissionMode") { c.permission_mode = x; }
+    if let Some(x) = s("devHub.claude.model") { c.model = x; }
+    if let Some(x) = s("devHub.claude.effort") { c.effort = x; }
+    if let Some(x) = s("devHub.claude.appendSystemPrompt") { c.append_system_prompt = x; }
+    if let Some(x) = s("devHub.claude.autoCompact") { c.auto_compact = x; }
+    if let Some(x) = s("devHub.claude.promptCacheTtl") { c.prompt_cache_ttl = x; }
+    if let Some(x) = s("devHub.claude.mcp") { c.mcp = x; }
+    if let Some(x) = v.get("devHub.claude.artifacts").and_then(|x| x.as_bool()) { c.artifacts = x; }
+    if let Some(x) = v.get("devHub.claude.sessionIdleMinutes").and_then(|x| x.as_u64()) { c.idle_minutes = x; }
+    if let Some(x) = s("devHub.claude.altAccountFile") { c.alt_account_file = x; }
+    if let Some(x) = s("devHub.claude.altAccountName") { c.alt_account_name = x; }
+    if let Some(x) = s("devHub.claude.defaultAccountName") { c.default_account_name = x; }
+    if let Some(a) = v.get("devHub.claude.models").and_then(|x| x.as_array()) {
+        let m: Vec<String> = a.iter().filter_map(|x| x.as_str().map(String::from)).collect();
+        if !m.is_empty() { c.models = m; }
+    }
+    true
+}
+
+pub fn load(dir: &Path) -> Config {
+    let file = dir.join("config.json");
+    if let Ok(text) = std::fs::read_to_string(&file) {
+        match serde_json::from_str::<Config>(&strip_jsonc(&text)) {
+            Ok(c) => return c,
+            Err(e) => eprintln!("devhub: config.json không đọc được ({e}); dùng mặc định, KHÔNG ghi đè file"),
+        }
+        return Config::default();
+    }
+    let mut cfg = Config::default();
+    let imported = import_vscode(&mut cfg);
+    let _ = std::fs::create_dir_all(dir);
+    if let Ok(text) = serde_json::to_string_pretty(&cfg) {
+        let _ = crate::store::write_atomic(&file, text.as_bytes());
+        #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)); }
+    }
+    if imported { eprintln!("devhub: đã nhập cấu hình từ VS Code → {}", file.display()); }
+    cfg
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn jsonc_giu_chuoi_va_utf8() {
+        let src = "{\n // c\n \"a\": \"x // y\", /* b */ \"b\": [1,2,],\n \"c\": \"Tiếng Việt\",\n}";
+        let v: Value = serde_json::from_str(&strip_jsonc(src)).unwrap();
+        assert_eq!(v["a"], "x // y"); assert_eq!(v["b"][1], 2); assert_eq!(v["c"], "Tiếng Việt");
+    }
+}
