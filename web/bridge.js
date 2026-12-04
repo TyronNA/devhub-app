@@ -333,6 +333,22 @@
     var ls=dBox.querySelectorAll('[data-k]');
     for(var i=0;i<ls.length;i++)ls[i].classList.toggle('on',ls[i].getAttribute('data-k')===curSid);
   }
+  // Icon provider vẽ bằng SVG, đúng 16px như icon cây VS Code: ký tự ✳/◎ chỉ chiếm ~60% ô chữ nên trông bé.
+  var SVGNS='http://www.w3.org/2000/svg';
+  function provIcon(provider){
+    var sv=document.createElementNS(SVGNS,'svg'); sv.setAttribute('viewBox','0 0 24 24'); sv.setAttribute('width','16'); sv.setAttribute('height','16'); sv.setAttribute('class','prov-ic');
+    if(provider==='claude'){
+      // Tia toả từ tâm, dài ngắn xen kẽ như logo Claude.
+      for(var i=0;i<12;i++){var a=i*Math.PI/6,r=i%2?8.5:11,l=document.createElementNS(SVGNS,'line');
+        l.setAttribute('x1',12+Math.cos(a)*2.2);l.setAttribute('y1',12+Math.sin(a)*2.2);l.setAttribute('x2',12+Math.cos(a)*r);l.setAttribute('y2',12+Math.sin(a)*r);
+        l.setAttribute('stroke','#d97757');l.setAttribute('stroke-width','2.4');l.setAttribute('stroke-linecap','round');sv.appendChild(l);}
+    }else{
+      // Codex: ba vòng elip xoắn quanh tâm, nét theo màu chữ.
+      for(var j=0;j<3;j++){var e=document.createElementNS(SVGNS,'ellipse');e.setAttribute('cx','12');e.setAttribute('cy','12');e.setAttribute('rx','10');e.setAttribute('ry','4.6');
+        e.setAttribute('transform','rotate('+(j*60)+' 12 12)');e.setAttribute('fill','none');e.setAttribute('stroke','currentColor');e.setAttribute('stroke-width','1.8');sv.appendChild(e);}
+    }
+    return sv;
+  }
   // ---------- thanh tab (desktop) ----------
   /**
    * Tab của các chat đã mở, như tab editor của extension. Chỉ là danh sách phía trang (localStorage):
@@ -366,7 +382,7 @@
     tabBar.textContent='';
     tabs.forEach(function(t){
       var b=document.createElement('div'); b.className='tab'+(t.k===curSid?' on':''); b.title=t.title+(t.status?' \u00B7 '+t.status:'');
-      var ic=document.createElement('span'); ic.className='tab-ic'; ic.textContent=t.status==='running'?'\u23F3':t.provider==='claude'?'\u2733':'\u25CE'; if(t.provider==='claude'&&t.status!=='running')ic.style.color='#d97757'; b.appendChild(ic);
+      var ic=document.createElement('span'); ic.className='tab-ic'; if(t.status==='running')ic.textContent='\u23F3'; else ic.appendChild(provIcon(t.provider)); b.appendChild(ic);
       var l=document.createElement('span'); l.className='tab-label'; l.textContent=t.title; b.appendChild(l);
       var x=document.createElement('button'); x.className='tab-x'; x.textContent='\u00D7'; x.title='Close tab (the chat keeps running)';
       x.onclick=function(ev){ev.stopPropagation();tabClose(t.k);}; b.appendChild(x);
@@ -399,6 +415,7 @@
     var r=document.createElement('div'); r.className='tree-row'+(opts.cls?' '+opts.cls:''); r.style.paddingLeft=(6+depth*20)+'px';
     // Dòng lá (chat, cổng, bot) không giữ chỗ mũi tên: icon đứng đúng chỗ mũi tên của cấp con, như cây VS Code.
     if(!opts.leaf){var tw=document.createElement('span'); tw.className='tree-tw'; tw.textContent=opts.twisty===undefined?'':(opts.twisty?'\u25BE':'\u25B8'); r.appendChild(tw);}
+    if(opts.iconEl){var ie=document.createElement('span'); ie.className='tree-ic'; ie.appendChild(opts.iconEl); r.appendChild(ie);}
     if(opts.icon){var ic=document.createElement('span'); ic.className='tree-ic'; ic.textContent=opts.icon; if(opts.color)ic.style.color=opts.color; r.appendChild(ic);}
     var l=document.createElement('span'); l.className='tree-label'; l.textContent=opts.label; r.appendChild(l);
     if(opts.badge){var b=document.createElement('span'); b.className='tree-badge'; b.textContent=opts.badge; r.appendChild(b);}
@@ -411,7 +428,7 @@
   }
   function sessRow(x,depth,withProject){
     var k=x.provider+'|'+x.nativeSessionId,st=x.status==='running'?'\u23F3 ':x.status==='failed'?'\u26A0 ':x.status==='cancelled'?'\u23F9 ':'';
-    var r=tRow(depth,{leaf:true,cls:'tree-s'+(k===curSid?' on':''),icon:x.provider==='claude'?'\u2733':'\u25CE',color:x.provider==='claude'?'#d97757':'',
+    var r=tRow(depth,{leaf:true,cls:'tree-s'+(k===curSid?' on':''),iconEl:provIcon(x.provider),
       label:st+(x.name||x.title),badge:withProject?x.projectName:'',title:(x.name||x.title)+'\n'+x.projectName+' \u00B7 '+x.provider+' \u00B7 '+x.status+' \u00B7 '+ago(x.updatedAt),
       onClick:function(){openPicked({value:k});},onMenu:function(){sessionActions(x);}});
     // Dừng một chạm ngay trên dòng: qua menu ⋯ là hai bước cho việc cần làm gấp nhất.
