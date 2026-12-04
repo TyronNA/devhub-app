@@ -472,10 +472,16 @@
       list.appendChild(tRow(0,{twisty:tIs('recent'),icon:'\uD83D\uDD52',label:'Recent',badge:String(rec.length),onClick:function(){tToggle('recent');}}));
       if(tIs('recent'))rec.forEach(function(x){list.appendChild(sessRow(x,1,false));});
       list.appendChild(tRow(0,{twisty:tIs('ports'),icon:'\uD83D\uDD0C',label:'Ports',badge:tPorts?String(tPorts.reduce(function(a,g){return a+g.procs.reduce(function(b,p){return b+p.ports.length;},0);},0)):'',onClick:function(){tToggle('ports');}}));
-      if(tIs('ports')&&tPorts)tPorts.forEach(function(g){g.procs.forEach(function(p){p.ports.forEach(function(port){
-        var it={port:port,proc:p,pinned:g.pinned};
-        list.appendChild(tRow(1,{leaf:true,icon:g.pinned?'\uD83D\uDCCC':'',label:':'+port+'  '+p.command,badge:(g.pinned?p.group:g.name)||'',title:p.cwd||'',onClick:function(){portActions(it);},onMenu:function(){portActions(it);}}));
-      });});});
+      // Nhóm theo repo như cây extension (host đã gom: Pinned → project → thư mục lạ → System).
+      if(tIs('ports')&&tPorts)tPorts.forEach(function(g,gi){
+        var gk='pg:'+g.name+(g.projectId||''),n=g.procs.reduce(function(b,p){return b+p.ports.length;},0);
+        list.appendChild(tRow(1,{twisty:!tIs('!'+gk),icon:g.pinned?'\uD83D\uDCCC':'',label:g.name,badge:String(n),cls:g.known||g.pinned?'':'tree-act',onClick:function(){tToggle('!'+gk);}}));
+        if(tIs('!'+gk))return;
+        g.procs.forEach(function(p){p.ports.forEach(function(port){
+          var it={port:port,proc:p,pinned:g.pinned};
+          list.appendChild(tRow(2,{leaf:true,label:':'+port+'  '+p.command,badge:g.pinned?(p.group||''):'',title:(p.cwd||'')+' \u00B7 pid '+p.pid,onClick:function(){portActions(it);},onMenu:function(){portActions(it);}}));
+        });});
+      });
       list.appendChild(tRow(0,{twisty:tIs('agents'),icon:'\uD83E\uDD16',label:'Agents',badge:tAgents?String(tAgents.length):'',onClick:function(){tToggle('agents');}}));
       if(tIs('agents')&&tAgents)tAgents.forEach(function(a){
         list.appendChild(tRow(1,{leaf:true,icon:a.running?'\u25CF':'\u25CB',color:a.running?'#4ec9b0':'',label:a.name,badge:a.detail||'',onClick:function(){agentMenu(a);},onMenu:function(){agentMenu(a);}}));
@@ -858,6 +864,9 @@
     if((e.metaKey||e.ctrlKey)&&!e.shiftKey&&!e.altKey&&(e.key==='b'||e.key==='B')){e.preventDefault();toggleDock();}
   });
   // Cửa sổ app gọi khi người dùng bấm thông báo (window.rs). Key lạ thì host tự trả lỗi "gone".
+  // macOS: WKWebView bật tự sửa chính tả trên textarea ⇒ nó sửa đè chữ mà GoTiengViet/Telex vừa ghép
+  // (lúc được lúc không). Chỉ tắt khi có chuột; trên điện thoại autocorrect là của bàn phím, giữ nguyên.
+  if(isDesk()){var ta=document.getElementById('input');if(ta){ta.setAttribute('spellcheck','false');ta.setAttribute('autocorrect','off');ta.setAttribute('autocomplete','off');ta.setAttribute('autocapitalize','off');}}
   window.devhubOpen=function(k){if(typeof k==='string'&&k.indexOf('|')>0)openPicked({value:k});};
   window.addEventListener('resize',applyDock);
   renderTabs();
