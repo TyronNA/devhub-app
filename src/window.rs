@@ -21,7 +21,10 @@ fn open_external(origin: &str, url: &str) {
 }
 
 pub fn run(url: String, origin: String, on_focus: impl Fn(bool) + 'static, on_close: impl FnOnce() + 'static) -> ! {
-    let event_loop = EventLoopBuilder::new().build();
+    // Bấm thông báo (main thread, delegate) ⇒ user event ⇒ chạy JS mở đúng chat trong cửa sổ này.
+    let event_loop = EventLoopBuilder::<String>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+    crate::notify::init(Box::new(move |k| { let _ = proxy.send_event(k); }));
     // WKWebView không tự có phím Cmd+C/V/Z/A: phải có menu Edit với item định sẵn.
     #[cfg(target_os = "macos")]
     let _menu = {
@@ -49,6 +52,11 @@ pub fn run(url: String, origin: String, on_focus: impl Fn(bool) + 'static, on_cl
         *flow = ControlFlow::Wait;
         match event {
             Event::WindowEvent { event: WindowEvent::Focused(f), .. } => on_focus(f),
+            Event::UserEvent(k) => {
+                window.set_visible(true); window.set_minimized(false); window.set_focus();
+                // Chỉ chuyền "provider|id" dạng JSON string: không bao giờ ghép chuỗi thô vào JS.
+                let _ = _webview.evaluate_script(&format!("window.devhubOpen&&window.devhubOpen({})", serde_json::to_string(&k).unwrap_or_default()));
+            }
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => { if let Some(f) = on_close.take() { f(); } *flow = ControlFlow::Exit; }
             _ => {}
         }

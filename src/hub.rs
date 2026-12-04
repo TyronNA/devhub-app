@@ -572,6 +572,10 @@ impl Hub {
         let title = format!("{project} · {} {what}", codex::label(&s.provider));
         let body: String = s.title.chars().take(120).collect();
         // Chuỗi đi qua argv, không nối vào AppleScript: tiêu đề session là văn bản tuỳ ý.
+        if crate::notify::available() {
+            let (id, t) = (format!("{}|{}", s.provider, s.native_session_id), title.clone());
+            tokio::task::spawn_blocking(move || crate::notify::post(&id, "Dev Hub", &t, &body)); return;
+        }
         let mut c = std::process::Command::new("osascript");
         c.args(["-e", "on run argv", "-e", "display notification (item 2 of argv) with title \"Dev Hub\" subtitle (item 1 of argv)", "-e", "end run", &title, &body]);
         if cfg!(target_os = "macos") { tokio::task::spawn_blocking(move || { let _ = crate::agents::run(c, std::time::Duration::from_secs(5), false); }); }

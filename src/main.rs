@@ -11,6 +11,7 @@ mod vpn;
 mod server;
 mod store;
 mod window;
+mod notify;
 
 use std::net::SocketAddr;
 

@@ -75,6 +75,8 @@
       if((x.type==='sessionSelected'||x.type==='sessionUpdated')&&x.session)curSid=x.session.provider+'|'+x.session.nativeSessionId;
       if(x.type==='draftSelected')curSid=null;
       if(x.type==='sessionSelected'||x.type==='draftSelected'||x.type==='sessionUpdated')markCurrent();
+      if((x.type==='sessionSelected'||x.type==='sessionUpdated')&&x.session)tabUpsert(x.session,x.type==='sessionSelected');
+      if(x.type==='draftSelected')renderTabs();
       if(x.type==='scm')lastScm=x.status||null;
       if(x.type==='accountSwitched'){pickAccount('\u2713 '+(x.message||''));return;}
       // Message riêng của app (không có ở extension): chat.js không biết, bridge nuốt.
@@ -331,6 +333,49 @@
     var ls=dBox.querySelectorAll('[data-k]');
     for(var i=0;i<ls.length;i++)ls[i].classList.toggle('on',ls[i].getAttribute('data-k')===curSid);
   }
+  // ---------- thanh tab (desktop) ----------
+  /**
+   * Tab của các chat đã mở, như tab editor của extension. Chỉ là danh sách phía trang (localStorage):
+   * host vẫn một client một session, bấm tab = openSession. Đóng tab không dừng chat đang chạy.
+   */
+  var TABS_MAX=12,tabs=(function(){try{return JSON.parse(localStorage.getItem('devhub.tabs')||'[]')||[];}catch(e){return [];}})(),tabBar=null;
+  function tabSave(){try{localStorage.setItem('devhub.tabs',JSON.stringify(tabs));}catch(e){}}
+  function tabUpsert(se,add){
+    var k=se.provider+'|'+se.nativeSessionId,t=null;
+    for(var i=0;i<tabs.length;i++)if(tabs[i].k===k){t=tabs[i];break;}
+    if(!t){if(!add)return;t={k:k};tabs.push(t);
+      // Quá trần thì bỏ tab cũ nhất không phải tab đang xem.
+      while(tabs.length>TABS_MAX){var j=0;while(j<tabs.length&&tabs[j].k===k)j++;tabs.splice(j,1);}}
+    t.title=se.name||se.title||'chat'; t.provider=se.provider; t.status=se.status;
+    tabSave(); renderTabs();
+  }
+  function tabSync(list){
+    var by={},ch=false; for(var i=0;i<list.length;i++)by[list[i].provider+'|'+list[i].nativeSessionId]=list[i];
+    tabs.forEach(function(t){var x=by[t.k];if(x&&(x.status!==t.status||(x.name||x.title)!==t.title)){t.status=x.status;t.title=x.name||x.title;ch=true;}});
+    if(ch){tabSave();renderTabs();}
+  }
+  function tabClose(k){
+    var i=-1; for(var j=0;j<tabs.length;j++)if(tabs[j].k===k)i=j; if(i<0)return;
+    tabs.splice(i,1); tabSave();
+    if(k===curSid){var n=tabs[i]||tabs[i-1]; if(n)openPicked({value:n.k}); else POST({type:'newTab'});}
+    renderTabs();
+  }
+  function renderTabs(){
+    if(!isDesk())return;
+    if(!tabBar){tabBar=document.createElement('div');tabBar.id='tabs';var h=document.querySelector('header');if(!h)return;h.parentNode.insertBefore(tabBar,h);}
+    tabBar.textContent='';
+    tabs.forEach(function(t){
+      var b=document.createElement('div'); b.className='tab'+(t.k===curSid?' on':''); b.title=t.title+(t.status?' \u00B7 '+t.status:'');
+      var ic=document.createElement('span'); ic.className='tab-ic'; ic.textContent=t.status==='running'?'\u23F3':t.provider==='claude'?'\u2733':'\u25CE'; if(t.provider==='claude'&&t.status!=='running')ic.style.color='#d97757'; b.appendChild(ic);
+      var l=document.createElement('span'); l.className='tab-label'; l.textContent=t.title; b.appendChild(l);
+      var x=document.createElement('button'); x.className='tab-x'; x.textContent='\u00D7'; x.title='Close tab (the chat keeps running)';
+      x.onclick=function(ev){ev.stopPropagation();tabClose(t.k);}; b.appendChild(x);
+      b.onclick=function(){if(t.k!==curSid)openPicked({value:t.k});};
+      b.onauxclick=function(ev){if(ev.button===1){ev.preventDefault();tabClose(t.k);}};
+      tabBar.appendChild(b);
+    });
+    var on=tabBar.querySelector('.tab.on'); if(on&&on.scrollIntoView)try{on.scrollIntoView({block:'nearest',inline:'nearest'});}catch(e){}
+  }
   // ---------- cây (cột trái desktop) ----------
   /**
    * Giống cây của extension: Workspace → Project → session, rồi Recent / Ports / Agents. Trạng thái
@@ -379,6 +424,7 @@
     var d=tData,oList=dBox.querySelector('.sheet-list'),top=oList?oList.scrollTop:0,oIn=dBox.querySelector('.sheet-input'),focus=oIn&&document.activeElement===oIn;
     var list=document.createElement('div'); list.className='sheet-list tree';
     var ss=d.sessions||[],byP={},run=[];
+    tabSync(d.sessions||[]);
     for(var i=0;i<ss.length;i++){(byP[ss[i].projectId]=byP[ss[i].projectId]||[]).push(ss[i]); if(ss[i].status==='running')run.push(ss[i]);}
     if(tQuery){
       // Lọc: danh sách phẳng trên những gì đã tải (trang Recent + N mới nhất mỗi project).
@@ -794,7 +840,10 @@
   document.addEventListener('keydown',function(e){
     if((e.metaKey||e.ctrlKey)&&!e.shiftKey&&!e.altKey&&(e.key==='b'||e.key==='B')){e.preventDefault();toggleDock();}
   });
+  // Cửa sổ app gọi khi người dùng bấm thông báo (window.rs). Key lạ thì host tự trả lỗi "gone".
+  window.devhubOpen=function(k){if(typeof k==='string'&&k.indexOf('|')>0)openPicked({value:k});};
   window.addEventListener('resize',applyDock);
+  renderTabs();
   applyDock();
   document.addEventListener('keydown',function(e){if(e.key!=='Escape')return;if(sheet)closeSheet();else if(dOpen)settle(false);});
   // ⌘⇧] / ⌘⇧[ (Ctrl trên Linux): session đang chạy kế / trước.
