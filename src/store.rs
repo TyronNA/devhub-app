@@ -69,9 +69,20 @@ pub struct Store {
     lazy: bool,
     last_flush: std::time::Instant,
 }
-const LAZY_SECS: u64 = 15;
+const LAZY_SECS: u64 = 60;
 #[derive(Serialize)]
-struct SessionsRef<'a> { version: u32, sessions: &'a [Session] }
+struct SessionsRef<'a> { version: u32, sessions: List<'a> }
+struct List<'a>(&'a [Session]);
+impl Serialize for List<'_> { fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> { s.collect_seq(self.0.iter().map(Slim)) } }
+/// `usageInsights` là số liệu cấp TÀI KHOẢN (CLI hỏi lại 5 phút/lần) bị chép vào usage của từng
+/// session: ~1/3 dung lượng file. Chỉ giữ trong RAM, không ghi xuống đĩa.
+struct Slim<'a>(&'a Session);
+impl Serialize for Slim<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        if self.0.usage.as_ref().and_then(|u| u.get("usageInsights")).is_none() { return self.0.serialize(s); }
+        let mut c = self.0.clone(); if let Some(Value::Object(m)) = c.usage.as_mut() { m.remove("usageInsights"); } c.serialize(s)
+    }
+}
 
 impl Store {
     pub fn open(data: &Path) -> Store {
@@ -146,7 +157,7 @@ impl Store {
     pub fn flush_all(&mut self) { if self.dirty || self.lazy { self.write(); } }
     fn write(&mut self) {
         self.dirty = false; self.lazy = false; self.last_flush = std::time::Instant::now();
-        match serde_json::to_vec(&SessionsRef { version: 1, sessions: &self.sessions }) {
+        match serde_json::to_vec(&SessionsRef { version: 1, sessions: List(&self.sessions) }) {
             Ok(b) => if let Err(e) = write_atomic(&self.dir.join("sessions.json"), &b) { self.dirty = true; eprintln!("devhub: ghi sessions.json lỗi: {e}"); },
             Err(e) => eprintln!("devhub: serialize sessions lỗi: {e}"),
         }
@@ -254,6 +265,9 @@ mod tests {
         let mut y = st.get("claude", "a").cloned().unwrap(); y.usage = Some(serde_json::json!({"inputTokens":99}));
         st.upsert_lazy(y); st.flush_all();
         assert!(read().contains("99"), "tắt app ghi hết phần gộp");
+        let mut z = st.get("claude", "a").cloned().unwrap(); z.usage = Some(serde_json::json!({"inputTokens":5,"usageInsights":{"big":1}}));
+        st.upsert(z); st.flush_all();
+        assert!(!read().contains("usageInsights") && st.get("claude", "a").unwrap().usage.as_ref().unwrap().get("usageInsights").is_some(), "insights chỉ ở RAM");
         let _ = std::fs::remove_dir_all(&d);
     }
 }
