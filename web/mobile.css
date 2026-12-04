@@ -95,8 +95,8 @@ footer{border-top:0;padding:4px 8px calc(4px + env(safe-area-inset-bottom));back
    safe-area là dôi ra một dải trống bằng chiều cao home indicator. 0 chứ không phải 8px là theo
    mắt trên máy — viền dưới khối bo tròn trùng mép canvas, dải home indicator nằm đè lên nền
    footer chứ không phải lên nút nào. App Rust (2026-12-04): 0 thì khối bo tròn bị cắt mất mép dưới
-   trên iPhone ⇒ chừa 14px; không dùng safe-area (34px) vì lại dôi dải trống như trên. */
-@media (display-mode:standalone){footer{padding-bottom:14px}}
+   trên iPhone, 14px vẫn sát quá ⇒ chừa 24px; không dùng safe-area (34px) vì lại dôi dải trống như trên. */
+@media (display-mode:standalone){footer{padding-bottom:24px}}
 /* Khi keyboard mở, visualViewport đã kết thúc ngay trên keyboard; giữ safe-area ở đây
    sẽ tạo thêm một khoảng trống giữa composer và thanh input của iOS. Attribute selector nên
    rule này thắng rule standalone ở trên bất kể thứ tự. */
