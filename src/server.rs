@@ -208,7 +208,8 @@ async fn ask<T>(st: &AppState, f: impl FnOnce(oneshot::Sender<T>) -> Cmd) -> Opt
 async fn sessions(State(st): State<Arc<AppState>>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
     if !st.authed(&h) { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad or missing token."); }
     let limit = q.get("limit").and_then(|x| x.parse::<usize>().ok()).unwrap_or(200).clamp(1, 5000);
-    match ask(&st, |reply| Cmd::Sessions { limit, reply }).await { Some(v) => ([(header::CACHE_CONTROL, "no-store")], Json(v)).into_response(), None => text(StatusCode::SERVICE_UNAVAILABLE, "hub down") }
+    let per_project = q.get("perProject").and_then(|x| x.parse::<usize>().ok()).unwrap_or(0).min(500);
+    match ask(&st, |reply| Cmd::Sessions { limit, per_project, reply }).await { Some(v) => ([(header::CACHE_CONTROL, "no-store")], Json(v)).into_response(), None => text(StatusCode::SERVICE_UNAVAILABLE, "hub down") }
 }
 async fn ports(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
     if !st.authed(&h) { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad or missing token."); }

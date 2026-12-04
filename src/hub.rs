@@ -28,7 +28,7 @@ pub enum Cmd {
     Connect { tx: UnboundedSender<String>, reply: oneshot::Sender<String> },
     Disconnect { id: String },
     Msg { client: String, body: Value, reply: oneshot::Sender<bool> },
-    Sessions { limit: usize, reply: oneshot::Sender<Value> },
+    Sessions { limit: usize, per_project: usize, reply: oneshot::Sender<Value> },
     Ports { reply: oneshot::Sender<Value> },
     Agents { reply: oneshot::Sender<Value> },
     Vpn { reply: oneshot::Sender<Value> },
@@ -226,7 +226,7 @@ impl Hub {
                     if self.duplicate(&body) { continue; }
                     if let Err(e) = self.handle(&client, body) { self.post(&client, json!({"type":"error","message":e})); }
                 }
-                Cmd::Sessions { limit, reply } => { let _ = reply.send(self.session_list(limit)); }
+                Cmd::Sessions { limit, per_project, reply } => { let _ = reply.send(self.session_list(limit, per_project)); }
                 Cmd::Ports { reply } => {
                     let (projects, pins) = (self.store.workspaces.projects.clone(), self.pins.clone());
                     tokio::task::spawn_blocking(move || { let _ = reply.send(json!({"groups":crate::ports::group(&crate::ports::scan(), &projects, &pins)})); });
@@ -1014,18 +1014,24 @@ impl Hub {
         let c = &self.cfg.claude; if c.alt_account_file.is_empty() { return Value::Null; }
         json!(if account::alt_root_for(&c.alt_account_file, root).is_some() { &c.alt_account_name } else { &c.default_account_name })
     }
-    fn session_list(&self, limit: usize) -> Value {
+    /// `per_project` > 0: thêm N session mới nhất của MỖI project ngoài trang chung — cây bên trái
+    /// cần project cũ cũng có dòng, mà gửi cả ~3000 session mỗi lần status đổi thì quá nặng.
+    fn session_list(&self, limit: usize, per_project: usize) -> Value {
         let ws = &self.store.workspaces;
         let mut ss: Vec<&Session> = self.store.all().iter().filter(|s| s.provider == "claude" || codex::is_codex(&s.provider)).collect();
         ss.sort_by(|a, b| b.updated_at.partial_cmp(&a.updated_at).unwrap_or(std::cmp::Ordering::Equal));
         let total = ss.len();
-        // Session đang chạy luôn có mặt, kể cả khi nằm ngoài trang: drawer gom chúng lên đầu.
-        let sessions: Vec<Value> = ss.into_iter().enumerate().filter(|(i, s)| *i < limit || self.is_busy(&s.provider, &s.native_session_id)).map(|(_, s)| {
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        let keep: Vec<bool> = ss.iter().enumerate().map(|(i, s)| { let n = counts.entry(s.project_id.as_str()).or_insert(0); *n += 1;
+            // Session đang chạy luôn có mặt, kể cả khi nằm ngoài trang: drawer gom chúng lên đầu.
+            i < limit || *n <= per_project || self.is_busy(&s.provider, &s.native_session_id) }).collect();
+        let counts: HashMap<String, usize> = counts.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        let sessions: Vec<Value> = ss.into_iter().zip(keep).filter(|(_, k)| *k).map(|(s, _)| {
             let mut v = serde_json::to_value(s).unwrap_or_default();
             v["projectName"] = json!(self.store.project(&s.project_id).map(|p| p.name.clone()).unwrap_or(s.cwd.clone())); v
         }).collect();
         let projects: Vec<Value> = ws.projects.iter().map(|p| { let mut v = serde_json::to_value(p).unwrap_or_default(); let a = self.account_label(&p.root_path); if !a.is_null() { v["account"] = a; } v }).collect();
-        json!({"workspaces":ws.workspaces,"projects":projects,"sessions":sessions,"total":total})
+        json!({"workspaces":ws.workspaces,"projects":projects,"sessions":sessions,"total":total,"counts":counts})
     }
     fn choices(&mut self, client: &str, kind: &str) -> Value {
         if kind == "folders" {
