@@ -5,11 +5,13 @@ const bin=path.resolve(process.argv[2]||'target/debug/devhub');
 const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'devhub-e2e-'));const data=path.join(tmp,'data');const proj=path.join(tmp,'proj');
 fs.mkdirSync(path.join(data,'devhub'),{recursive:true});fs.mkdirSync(proj);fs.mkdirSync(path.join(tmp,'claude'));
 const fake=path.join(__dirname,'fake-claude.js');const log=path.join(tmp,'fake.log');
-fs.writeFileSync(path.join(data,'config.json'),JSON.stringify({passcode:'1234',port:0,claude:{executable:fake,model:'',effort:'',appendSystemPrompt:'',autoCompact:''}}));
+const fakeCodex=path.join(__dirname,'fake-codex.js');const clog=path.join(tmp,'fake-codex.log');const chome=path.join(tmp,'codex');fs.mkdirSync(chome);
+fs.writeFileSync(path.join(data,'config.json'),JSON.stringify({passcode:'1234',port:0,claude:{executable:fake,model:'',effort:'',appendSystemPrompt:'',autoCompact:''},
+  codex:{executable:fakeCodex,home:chome,sandbox:'workspace-write',writableRoots:['~/x','rel'],model:'',effort:''},codexBiz:{executable:fakeCodex,home:path.join(tmp,'codex-biz')}}));
 fs.writeFileSync(path.join(data,'devhub','workspaces.json'),JSON.stringify({version:1,workspaces:[{id:'w1',name:'W',createdAt:1,updatedAt:1}],projects:[{id:'p1',workspaceId:'w1',name:'proj',rootPath:proj,createdAt:1,updatedAt:1}]}));
 fs.writeFileSync(path.join(data,'devhub','sessions.json'),JSON.stringify({version:1,sessions:[]}));
 let fails=0;const ok=(c,m)=>{console.log((c?'✅ ':'❌ ')+m);if(!c)fails++;};
-const srv=spawn(bin,['--headless','--port','0'],{env:{...process.env,DEVHUB_DATA_DIR:data,CLAUDE_CONFIG_DIR:path.join(tmp,'claude'),FAKE_LOG:log}});
+const srv=spawn(bin,['--headless','--port','0'],{env:{...process.env,DEVHUB_DATA_DIR:data,CLAUDE_CONFIG_DIR:path.join(tmp,'claude'),FAKE_LOG:log,FAKE_CODEX_LOG:clog}});
 let base;const ready=new Promise(r=>{srv.stderr.on('data',d=>{const m=/http:\/\/127\.0\.0\.1:(\d+)/.exec(String(d));if(m&&!base){base='http://127.0.0.1:'+m[1];r();}});});
 const msgs=[];let waiters=[];
 function waitFor(pred,ms=8000){const hit=msgs.find(pred);if(hit)return Promise.resolve(hit);return new Promise((res,rej)=>{const t=setTimeout(()=>rej(new Error('timeout: '+pred)),ms);waiters.push({pred,res:x=>{clearTimeout(t);res(x);}});});}
@@ -62,11 +64,49 @@ function take(){msgs.length=0;}
   await new Promise(r=>setTimeout(r,500));const s2=m2.find(x=>x.type==='sessionSelected');
   ok(s2&&s2.events.filter(e=>e.type==='user_message').length===7,'client thứ 2 mở session thấy đủ 7 tin người dùng (có '+(s2?s2.events.filter(e=>e.type==='user_message').length:0)+')');
   rd2.cancel().catch(()=>{});
-}catch(e){ok(false,'lỗi: '+(e.stack||e));}
+  // ---------- Codex ----------
+  take();await post({type:'setProvider',provider:'codex'});const cd=await waitFor(x=>x.type==='draftSelected');ok(cd.draft.provider==='codex','setProvider codex → draft codex');
+  const cm=await (await fetch(base+'/api/choices?kind=model&c='+c,{headers:H})).json();ok(cm.items.some(i=>i.value==='fake-1'&&i.label==='Fake One'),'model Codex lấy từ `codex debug models`');
+  await post({type:'setOption',kind:'model',value:'fake-1'});await waitFor(x=>x.type==='optionsChanged'&&x.model==='fake-1');
+  const ce=await (await fetch(base+'/api/choices?kind=effort&c='+c,{headers:H})).json();ok(ce.items.map(i=>i.value).join()==='low,ultra','effort theo model đang chọn');
+  take();await post({type:'sendPrompt',text:'hi codex'});
+  const csel=await waitFor(x=>x.type==='sessionSelected');ok(csel.session.provider==='codex'&&csel.session.nativeSessionId.startsWith('pending:'),'lượt đầu Codex: id pending:');
+  const rk=await waitFor(x=>x.type==='sessionUpdated'&&x.session.provider==='codex'&&!x.session.nativeSessionId.startsWith('pending:'));const cid=rk.session.nativeSessionId;ok(true,'thread.started → rekey sang '+cid);
+  await waitFor(x=>x.type==='event'&&x.event.type==='assistant_message'&&x.event.text==='echo: hi codex');ok(true,'assistant_message của Codex tới client');
+  const cdone=await waitFor(x=>x.type==='sessionUpdated'&&x.session.nativeSessionId===cid&&x.session.status==='done'&&x.session.usage&&x.session.usage.contextUsedTokens===5000);
+  ok(cdone.session.usage.inputTokens===7&&cdone.session.usage.contextWindowTokens===400000,'xong lượt: bộ đếm + context từ rollout');
+  let cl=fs.readFileSync(clog,'utf8').trim().split('\n').map(JSON.parse).filter(x=>x.args[0]==='exec');let a=cl[cl.length-1].args;
+  ok(a.slice(-2).join(' ')==='-- -'&&a.includes('fake-1')&&a.join(' ').includes('sandbox_mode="workspace-write"')&&!a.join(' ').includes('"rel"'),'argv exec: model, sandbox, writableRoots lọc, prompt qua stdin');
+  take();await post({type:'sendPrompt',text:'second retry'});await waitFor(x=>x.type==='sessionUpdated'&&x.session.nativeSessionId===cid&&x.session.status==='done');
+  cl=fs.readFileSync(clog,'utf8').trim().split('\n').map(JSON.parse).filter(x=>x.args[0]==='exec');a=cl[cl.length-1].args;
+  ok(a[a.indexOf('resume')+1]===cid,'lượt 2: exec resume <thread id>');
+  ok(msgs.some(x=>x.type==='event'&&x.event.type==='warning')&&!msgs.some(x=>x.type==='event'&&x.event.type==='error'),'`error` có retry chỉ là warning, lượt vẫn done');
+  take();await post({type:'sendPrompt',text:'please fail'});const cf=await waitFor(x=>x.type==='sessionUpdated'&&x.session.nativeSessionId===cid&&x.session.status==='failed');
+  ok(!!cf&&msgs.some(x=>x.type==='event'&&x.event.type==='error'&&x.event.message==='model exploded'),'turn.failed → failed + đúng thông điệp');
+  take();await post({type:'sendPrompt',text:'slow stop me'});await waitFor(x=>x.type==='sessionUpdated'&&x.session.status==='running');
+  await new Promise(r=>setTimeout(r,300));await post({type:'cancel'});await waitFor(x=>x.type==='sessionUpdated'&&x.session.status==='cancelled');
+  await new Promise(r=>setTimeout(r,1500));ok(!msgs.some(x=>x.type==='event'&&x.event.type==='error'),'Stop Codex → cancelled, không lỗi "exited" thừa');
+  const st=(await (await fetch(base+'/api/sessions',{headers:H})).json()).sessions.find(s=>s.nativeSessionId===cid);ok(st&&st.status==='cancelled','sau khi process chết vẫn là cancelled');
+  take();await post({type:'sendPrompt',text:'draw a cat'});const img=await waitFor(x=>x.type==='event'&&x.event.type==='assistant_image');
+  ok(img.event.src.startsWith('/api/file?p='),'ảnh sinh trong lượt → assistant_image qua /api/file');
+  ok((await fetch(base+img.event.src,{headers:H})).status===200,'/api/file phục vụ ảnh Codex');
+  await waitFor(x=>x.type==='sessionUpdated'&&x.session.status==='done');
+  take();await post({type:'compact'});const cc=await waitFor(x=>x.type==='event'&&x.event.type==='tool_completed'&&x.event.tool==='Compact');
+  ok(cc.event.summary==='5000 → 1234 tokens','compact qua app-server: '+cc.event.summary);
+  await new Promise(r=>setTimeout(r,300));
+  const after=(await (await fetch(base+'/api/sessions',{headers:H})).json()).sessions.find(s=>s.nativeSessionId===cid);ok(after.usage.contextUsedTokens===1234,'context sau nén = 1234');
+  const r3=await fetch(base+'/api/stream',{headers:H});const rd3=r3.body.getReader();let b3='';const m3=[];
+  (async()=>{try{while(true){const {value,done}=await rd3.read();if(done)break;b3+=Buffer.from(value).toString();let i;while((i=b3.indexOf('\n\n'))>=0){const fr=b3.slice(0,i);b3=b3.slice(i+2);const d=fr.split('\n').filter(l=>l.startsWith('data:')).map(l=>l.slice(5).replace(/^ /,'')).join('\n');if(d)m3.push(JSON.parse(d));}}}catch{}})();
+  await new Promise(r=>setTimeout(r,300));const c3=m3.find(x=>x.type==='hello').clientId;
+  await fetch(base+'/api/msg?c='+c3,{method:'POST',headers:H,body:JSON.stringify({type:'openSession',provider:'codex',id:csel.session.nativeSessionId})});
+  await new Promise(r=>setTimeout(r,500));const s3=m3.find(x=>x.type==='sessionSelected');
+  ok(s3&&s3.session.nativeSessionId===cid,'mở theo id pending: cũ → alias sang id thật');
+  rd3.cancel().catch(()=>{});
+}catch(e){ok(false,'lỗi: '+(e.stack||e));console.log('  error gần nhất:',JSON.stringify(msgs.filter(x=>x.type==='error'||x.event?.type==='error').slice(-3)));}
   srv.kill('SIGINT');await new Promise(r=>srv.on('exit',r));
   const saved=JSON.parse(fs.readFileSync(path.join(data,'devhub','sessions.json'),'utf8'));
-  ok(saved.sessions.length===1&&saved.sessions[0].model==='sonnet','tắt app → sessions.json đã ghi (model sonnet)');
-  const live=require('child_process').execSync('ps -axo pid=,command=').toString().split('\n').filter(l=>l.includes(fake)&&!l.includes('ps -axo'));
+  const sc=saved.sessions.filter(s=>s.provider==='claude');ok(sc.length===1&&sc[0].model==='sonnet','tắt app → sessions.json đã ghi (model sonnet)');
+  const live=require('child_process').execSync('ps -axo pid=,command=').toString().split('\n').filter(l=>(l.includes(fake)||l.includes(fakeCodex))&&!l.includes('ps -axo'));
   ok(live.length===0,'không còn process CLI giả nào sau khi tắt ('+live.length+')');
   console.log(fails?`FAIL ${fails}`:'ALL OK');fs.rmSync(tmp,{recursive:true,force:true});process.exit(fails?1:0);
 })();

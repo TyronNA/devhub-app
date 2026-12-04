@@ -1,4 +1,5 @@
 mod claude;
+mod codex;
 mod config;
 mod hub;
 mod server;

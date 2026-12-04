@@ -91,6 +91,13 @@ impl Store {
     }
     pub fn get(&self, provider: &str, id: &str) -> Option<&Session> { self.index.get(&skey(provider, id)).map(|&i| &self.sessions[i]) }
     pub fn upsert(&mut self, x: Session) { self.put(x); }
+    /// Rekey `pending:` → id thật của Codex.
+    pub fn remove(&mut self, provider: &str, id: &str) {
+        let Some(i) = self.index.remove(&skey(provider, id)) else { return };
+        self.sessions.swap_remove(i);
+        if i < self.sessions.len() { let k = self.sessions[i].key(); self.index.insert(k, i); }
+        self.dirty = true;
+    }
     pub fn all(&self) -> &[Session] { &self.sessions }
     pub fn project(&self, id: &str) -> Option<&Project> { self.workspaces.projects.iter().find(|p| p.id == id) }
     pub fn workspace(&self, id: &str) -> Option<&Workspace> { self.workspaces.workspaces.iter().find(|w| w.id == id) }

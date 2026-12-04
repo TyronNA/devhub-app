@@ -3,6 +3,7 @@
 //! `await` và không có hai đường ghi đua nhau — thứ mà bản TS phải vá bằng `claim()`/`chain`.
 //! Hành vi port từ `mobileServer.ts` + `sessionManager.ts`; lý do từng chỗ ghi ở bản đó.
 use crate::claude::{account, history, process::{ClaudeProc, ProcMsg}};
+use crate::codex::{self, history as chistory, turn::CodexMsg};
 use crate::config::Config;
 use crate::store::{merge_usage, now_ms, num, skey, Project, Session, Store, Workspace};
 use base64::Engine;
@@ -27,6 +28,7 @@ pub enum Cmd {
     Sessions { reply: oneshot::Sender<Value> },
     Choices { client: String, kind: String, reply: oneshot::Sender<Value> },
     Proc(ProcMsg),
+    Codex(CodexMsg),
     Loaded { key: String, result: Result<Vec<Value>, String> },
     History(Vec<Session>),
     PermTimeout { id: String },
@@ -44,6 +46,8 @@ struct Client {
 #[derive(Clone)]
 struct Queued { text: String, images: Vec<String> }
 struct Perm { provider: String, sid: String, input: Value, req: Value }
+/// Một process codex (exec một lượt, hoặc app-server lúc nén). `sid` đổi khi rekey.
+struct CTurn { provider: String, sid: String, pid: Option<u32>, compact: bool, cancelled: bool }
 
 /// LRU nhỏ: 12 session × 1.500 event. Session nằm ngoài thì mở lại đọc từ transcript.
 #[derive(Default)]
@@ -114,6 +118,13 @@ pub struct Hub {
     scan: Arc<history::ScanCache>,
     tx: UnboundedSender<Cmd>,
     proc_tx: UnboundedSender<ProcMsg>,
+    codex_tx: UnboundedSender<CodexMsg>,
+    cturns: HashMap<u64, CTurn>,
+    next_turn: u64,
+    compacting: HashSet<String>,
+    cscan: Arc<chistory::ScanCache>,
+    /// `pending:` → id thật: bridge nối lại có thể mở session theo id cũ ngay sau rekey.
+    aliases: HashMap<String, String>,
     ticks: u64,
     scanning: bool,
 }
@@ -125,6 +136,14 @@ pub fn start(cfg: Config, data: PathBuf) -> UnboundedSender<Cmd> {
     let (proc_tx, mut proc_rx) = unbounded_channel::<ProcMsg>();
     let fwd = tx.clone();
     tokio::spawn(async move { while let Some(m) = proc_rx.recv().await { if fwd.send(Cmd::Proc(m)).is_err() { break; } } });
+    let (codex_tx, mut codex_rx) = unbounded_channel::<CodexMsg>();
+    let fwd = tx.clone();
+    tokio::spawn(async move { while let Some(m) = codex_rx.recv().await { if fwd.send(Cmd::Codex(m)).is_err() { break; } } });
+    // Catalog chuẩn từ `codex debug models` (~1 s); trong lúc chờ đã có models_cache.json.
+    for c in [cfg.codex.clone(), cfg.codex_biz.clone()] {
+        let home = c.home_dir(); if !home.exists() { continue; }
+        tokio::task::spawn_blocking(move || codex::catalog::refresh(&crate::config::expand_home(&c.executable), &home));
+    }
     let mut store = Store::open(&data);
     // Session `running` trong file = lần chạy trước chết giữa lượt (hoặc bản chép từ VS Code đang chạy dở).
     let stale: Vec<Session> = store.all().iter().filter(|s| s.status == "running").cloned().collect();
@@ -132,7 +151,8 @@ pub fn start(cfg: Config, data: PathBuf) -> UnboundedSender<Cmd> {
     let known_slash = std::fs::read(data.join("devhub").join("slash.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let hub = Hub { cfg, data, store, clients: HashMap::new(), buffers: Buffers::default(), loading: HashMap::new(), perms: HashMap::new(), procs: HashMap::new(),
         active: HashSet::new(), out_of_turn: HashSet::new(), saw_error: HashSet::new(), cancelled: HashSet::new(), retired: HashSet::new(), queues: HashMap::new(),
-        seen: VecDeque::new(), known_slash, scan: Arc::new(history::ScanCache::default()), tx: tx.clone(), proc_tx, ticks: 0, scanning: false };
+        seen: VecDeque::new(), known_slash, scan: Arc::new(history::ScanCache::default()), tx: tx.clone(), proc_tx, codex_tx, cturns: HashMap::new(), next_turn: 1,
+        compacting: HashSet::new(), cscan: Arc::new(chistory::ScanCache::default()), aliases: HashMap::new(), ticks: 0, scanning: false };
     tokio::spawn(hub.run(rx));
     let t = tx.clone();
     tokio::spawn(async move { let mut iv = tokio::time::interval(std::time::Duration::from_secs(1)); loop { iv.tick().await; if t.send(Cmd::Tick).is_err() { break; } } });
@@ -167,6 +187,7 @@ impl Hub {
                 Cmd::Sessions { reply } => { let _ = reply.send(self.session_list()); }
                 Cmd::Choices { client, kind, reply } => { let _ = reply.send(self.choices(&client, &kind)); }
                 Cmd::Proc(m) => self.on_proc(m),
+                Cmd::Codex(m) => self.on_codex(m),
                 Cmd::Loaded { key, result } => self.on_loaded(key, result),
                 Cmd::History(found) => { self.scanning = false; self.store.reconcile(found); }
                 Cmd::PermTimeout { id } => {
@@ -177,6 +198,7 @@ impl Hub {
                 Cmd::Shutdown { reply } => {
                     for id in self.perms.keys().cloned().collect::<Vec<_>>() { self.settle(&id, false, None, false, None); }
                     for p in self.procs.values() { p.close(); }
+                    for t in self.cturns.values() { if let Some(pid) = t.pid { tokio::spawn(crate::claude::process::kill_tree(pid)); } }
                     self.store.flush();
                     let _ = reply.send(());
                 }
@@ -195,9 +217,10 @@ impl Hub {
         self.seen.push_back(id.into()); if self.seen.len() > 500 { self.seen.pop_front(); }
         false
     }
-    fn is_busy(&self, provider: &str, sid: &str) -> bool { let k = skey(provider, sid); self.active.contains(&k) || self.out_of_turn.contains(&k) }
-    fn defaults(&self) -> (Option<String>, Option<String>) {
-        let c = &self.cfg.claude; (Some(c.model.clone()).filter(|x| !x.is_empty()), Some(c.effort.clone()).filter(|x| !x.is_empty()))
+    fn is_busy(&self, provider: &str, sid: &str) -> bool { let k = skey(provider, sid); self.active.contains(&k) || self.out_of_turn.contains(&k) || self.compacting.contains(&k) }
+    fn defaults(&self, provider: &str) -> (Option<String>, Option<String>) {
+        let (m, e) = match self.cfg.codex_for(provider) { Some(c) => (&c.model, &c.effort), None => (&self.cfg.claude.model, &self.cfg.claude.effort) };
+        (Some(m.clone()).filter(|x| !x.is_empty()), Some(e.clone()).filter(|x| !x.is_empty()))
     }
     fn slash(&mut self, sid: Option<&str>) -> Vec<String> {
         let live = sid.and_then(|s| self.procs.get(s)).map(|p| p.slash()).filter(|v| !v.is_empty())
@@ -219,13 +242,17 @@ impl Hub {
         for (id, c) in &self.clients { if c.session.as_ref().map(|s| s.key()) .as_deref() == Some(key) { self.post_queue(id); } }
     }
     fn post_options(&mut self, client: &str) {
+        let provider = self.provider_of(client);
         let sid = self.clients.get(client).and_then(|c| c.session.as_ref().map(|s| s.native_session_id.clone()));
-        let slash = !self.slash(sid.as_deref()).is_empty();
+        let slash = provider == "claude" && !self.slash(sid.as_deref()).is_empty();
         let Some(c) = self.clients.get(client) else { return };
-        let provider = c.draft.as_ref().map(|d| d.provider.clone()).or(c.session.as_ref().map(|s| s.provider.clone())).unwrap_or("claude".into());
         self.post(client, json!({"type":"optionsChanged","model":c.model,"effort":c.effort,"provider":provider,"slash":slash}));
     }
 
+    fn provider_of(&self, client: &str) -> String {
+        let Some(c) = self.clients.get(client) else { return "claude".into() };
+        c.draft.as_ref().map(|d| d.provider.clone()).or(c.session.as_ref().map(|s| s.provider.clone())).unwrap_or("claude".into())
+    }
     fn emit(&mut self, provider: &str, sid: &str, event: Value) {
         if event["type"] != "thinking" { self.buffers.append(&skey(provider, sid), event.clone()); }
         let msg = json!({"type":"event","sessionId":sid,"event":for_web(&event)}).to_string();
@@ -246,8 +273,20 @@ impl Hub {
         let c = self.clients.get(client).ok_or("client gone")?;
         let d = c.draft.clone().ok_or("Pick a session or a project first.")?;
         let (model, effort) = (c.model.clone(), c.effort.clone());
-        if d.provider != "claude" { return Err("Only Claude is available in this build — Codex is next.".into()); }
         if self.active.len() >= self.cfg.max_concurrent_turns { return Err(format!("Dev Hub is already running {} turns", self.cfg.max_concurrent_turns)); }
+        if codex::is_codex(&d.provider) {
+            // Codex tự cấp id và chỉ báo giữa stream: giữ chỗ bằng `pending:`, `thread.started` sẽ rekey.
+            let id = format!("pending:{}", uuid::Uuid::new_v4());
+            let now = now_ms();
+            let session = Session { provider: d.provider.clone(), native_session_id: id.clone(), workspace_id: d.workspace.id.clone(), project_id: d.project.id.clone(), cwd: d.project.root_path.clone(),
+                title: history::truncate_title(&text).replace("Untitled chat", &format!("{} chat", d.provider)), status: "running".into(), created_at: now, updated_at: now, usage: None, model: model.clone(), effort: effort.clone(), extra: Map::new() };
+            self.spawn_codex(&session, &text, &images, None, model, effort)?;
+            self.store.upsert(session.clone());
+            self.active.insert(session.key());
+            let mut ev = json!({"type":"user_message","text":text,"timestamp":num(now)}); if !images.is_empty() { ev["images"] = json!(images); }
+            self.emit(&session.provider, &id, ev);
+            return Ok(session);
+        }
         let id = uuid::Uuid::new_v4().to_string();
         let mut proc = ClaudeProc::spawn(&self.cfg.claude, &id, &d.project.root_path, false, model.clone(), effort.clone(), self.proc_tx.clone())
             .map_err(|e| format!("Could not start {}: {e}", self.cfg.claude.executable))?;
@@ -263,10 +302,20 @@ impl Hub {
         Ok(session)
     }
     fn resume_turn(&mut self, session: &Session, text: &str, images: &[String], model: Option<String>, effort: Option<String>) -> Result<Session, String> {
-        if session.provider != "claude" { return Err("Only Claude is available in this build — Codex is next.".into()); }
         if self.is_busy(&session.provider, &session.native_session_id) { return Err("That session is already running a turn".into()); }
         if self.active.len() >= self.cfg.max_concurrent_turns { return Err(format!("Dev Hub is already running {} turns", self.cfg.max_concurrent_turns)); }
         let id = session.native_session_id.clone();
+        if codex::is_codex(&session.provider) {
+            // Lượt đầu chết trước `thread.started`: không có thread nào để resume.
+            if id.starts_with("pending:") { return Err("This Codex chat never received a session id — start a new chat.".into()); }
+            self.spawn_codex(session, text, images, Some(id.clone()), model.clone(), effort.clone())?;
+            let next = Session { model, effort, status: "running".into(), updated_at: now_ms(), ..session.clone() };
+            self.active.insert(next.key());
+            self.set_session(next.clone());
+            let mut ev = json!({"type":"user_message","text":text,"timestamp":num(now_ms())}); if !images.is_empty() { ev["images"] = json!(images); }
+            self.emit(&next.provider, &id, ev);
+            return Ok(next);
+        }
         // Đổi model/effort hoặc đổi acc: process đang giữ cờ/token lúc spawn ⇒ đóng rồi `--resume`.
         let stale = self.procs.get(&id).map(|p| p.model != model || p.effort != effort || self.retired.contains(&id) || !p.alive()).unwrap_or(false);
         if stale { if let Some(p) = self.procs.remove(&id) { p.close(); } self.retired.remove(&id); }
@@ -295,6 +344,68 @@ impl Hub {
         if let Err(e) = self.resume_turn(&s, &next.text, &next.images, s.model.clone(), s.effort.clone()) {
             self.queues.entry(key.into()).or_default().insert(0, next); self.post_queue_for(key);
             for v in self.viewers(provider, sid) { self.post(&v, json!({"type":"error","message":e})); }
+        }
+    }
+
+    fn spawn_codex(&mut self, s: &Session, text: &str, images: &[String], resume: Option<String>, model: Option<String>, effort: Option<String>) -> Result<(), String> {
+        let cfg = self.cfg.codex_for(&s.provider).ok_or("unknown provider")?.clone();
+        let turn = self.next_turn; self.next_turn += 1;
+        // Ảnh đi bằng `-i`, prompt giữ nguyên chữ người dùng gõ.
+        let pid = codex::turn::spawn_exec(&cfg, turn, &s.cwd, text.to_string(), resume, model, effort, images, self.cfg.max_history_files, self.cscan.clone(), self.codex_tx.clone())
+            .map_err(|e| format!("Could not start {}: {e}", cfg.executable))?;
+        self.cturns.insert(turn, CTurn { provider: s.provider.clone(), sid: s.native_session_id.clone(), pid, compact: false, cancelled: false });
+        Ok(())
+    }
+    fn compact_codex(&mut self, s: &Session) -> Result<(), String> {
+        if s.native_session_id.starts_with("pending:") { return Err("Nothing to compact yet — send a message first.".into()); }
+        let cfg = self.cfg.codex_for(&s.provider).ok_or("unknown provider")?.clone();
+        let turn = self.next_turn; self.next_turn += 1;
+        // `thread/resume` không trả usage ⇒ mức trước khi nén lấy từ usage Dev Hub đang giữ.
+        let before = s.usage.as_ref().and_then(|u| u["contextUsedTokens"].as_f64());
+        let pid = codex::turn::spawn_compact(&cfg, turn, s.native_session_id.clone(), &s.cwd, before, self.codex_tx.clone()).map_err(|e| format!("Could not start {}: {e}", cfg.executable))?;
+        self.cturns.insert(turn, CTurn { provider: s.provider.clone(), sid: s.native_session_id.clone(), pid, compact: true, cancelled: false });
+        self.compacting.insert(s.key());
+        Ok(())
+    }
+    fn rekey(&mut self, provider: &str, old: &str, new: &str) {
+        let (ok, nk) = (skey(provider, old), skey(provider, new));
+        let Some(mut s) = self.store.get(provider, old).cloned() else { return };
+        self.store.remove(provider, old);
+        s.native_session_id = new.into(); s.updated_at = now_ms();
+        self.store.upsert(s.clone());
+        if let Some(b) = self.buffers.m.remove(&ok) { self.buffers.set(&nk, b); }
+        for set in [&mut self.active, &mut self.out_of_turn, &mut self.saw_error, &mut self.cancelled, &mut self.compacting] { if set.remove(&ok) { set.insert(nk.clone()); } }
+        if let Some(q) = self.queues.remove(&ok) { self.queues.insert(nk.clone(), q); }
+        for t in self.cturns.values_mut() { if t.provider == provider && t.sid == old { t.sid = new.into(); } }
+        self.aliases.insert(ok.clone(), new.into());
+        for v in self.clients.values_mut() { if v.session.as_ref().map(|x| x.key() == ok).unwrap_or(false) { v.session = Some(s.clone()); if let Some((k, _)) = v.shown.as_mut() { *k = nk.clone(); } } }
+        for v in self.viewers(provider, new) { self.post(&v, json!({"type":"sessionUpdated","session":s})); }
+    }
+    fn on_codex(&mut self, m: CodexMsg) {
+        match m {
+            CodexMsg::Thread { turn, id } => {
+                let Some(t) = self.cturns.get(&turn) else { return };
+                if t.sid != id && t.sid.starts_with("pending:") { let (p, old) = (t.provider.clone(), t.sid.clone()); self.rekey(&p, &old, &id); }
+            }
+            CodexMsg::Event { turn, event } => {
+                let Some(t) = self.cturns.get(&turn) else { return };
+                let (p, sid, cancelled) = (t.provider.clone(), t.sid.clone(), t.cancelled);
+                let ty = event["type"].as_str().unwrap_or("").to_string();
+                // Bấm dừng = kill ⇒ "exited by signal" là hệ quả, không phải lỗi để báo.
+                if cancelled && ty == "error" { return; }
+                if ty == "usage" { if let Some(mut s) = self.store.get(&p, &sid).cloned() { s.usage = Some(merge_usage(s.usage.as_ref(), &event["usage"])); s.updated_at = now_ms(); self.store.upsert(s.clone()); for v in self.viewers(&p, &sid) { if let Some(c) = self.clients.get_mut(&v) { c.session = Some(s.clone()); } self.post(&v, json!({"type":"sessionUpdated","session":s})); } } }
+                if ty == "error" { self.saw_error.insert(skey(&p, &sid)); }
+                self.emit(&p, &sid, event);
+            }
+            CodexMsg::Done { turn } => {
+                let Some(t) = self.cturns.remove(&turn) else { return };
+                let k = skey(&t.provider, &t.sid);
+                if t.compact { self.compacting.remove(&k); self.saw_error.remove(&k); self.flush_queue(&k); return; }
+                self.active.remove(&k);
+                let status = if self.cancelled.remove(&k) || t.cancelled { "cancelled" } else if self.saw_error.contains(&k) { "failed" } else { "done" };
+                self.saw_error.remove(&k);
+                if let Some(mut s) = self.store.get(&t.provider, &t.sid).cloned() { s.status = status.into(); s.updated_at = now_ms(); self.set_session(s); }
+            }
         }
     }
 
@@ -337,6 +448,12 @@ impl Hub {
 
     fn cancel(&mut self, s: &Session) {
         let k = s.key();
+        if codex::is_codex(&s.provider) {
+            let mut hit = false;
+            for t in self.cturns.values_mut().filter(|t| t.provider == s.provider && t.sid == s.native_session_id) { t.cancelled = true; hit = true; if let Some(pid) = t.pid { tokio::spawn(crate::claude::process::kill_tree(pid)); } }
+            if hit && self.active.contains(&k) { self.cancelled.insert(k); let mut n = s.clone(); n.status = "cancelled".into(); n.updated_at = now_ms(); self.set_session(n); }
+            return;
+        }
         if self.active.contains(&k) {
             self.cancelled.insert(k);
             if let Some(p) = self.procs.get(&s.native_session_id) { p.interrupt(); }
@@ -395,6 +512,17 @@ impl Hub {
         waiters.push((client.into(), keep_scroll));
         if waiters.len() > 1 { return; }
         let (scan, tx, id, roots) = (self.scan.clone(), self.tx.clone(), s.native_session_id.clone(), self.attachment_roots());
+        if let Some(cfg) = self.cfg.codex_for(&s.provider) {
+            let (home, max, cscan) = (cfg.home_dir(), self.cfg.max_history_files, self.cscan.clone());
+            tokio::task::spawn_blocking(move || {
+                // Session mới chưa có thread: chưa có rollout nào để đọc, transcript rỗng là đúng.
+                let result = if id.starts_with("pending:") { Ok(vec![]) } else {
+                    chistory::find_transcript(&id, &home, max, &cscan).ok_or_else(|| "Codex transcript not found".to_string())
+                        .and_then(|f| chistory::load_transcript(&f, &home).map_err(|e| e.to_string())) };
+                let _ = tx.send(Cmd::Loaded { key: k, result });
+            });
+            return;
+        }
         tokio::task::spawn_blocking(move || {
             let result = history::find_transcript(&id, &scan).ok_or_else(|| "Claude transcript not found".to_string())
                 .and_then(|f| history::load_transcript(&f).map_err(|e| e.to_string()))
@@ -405,12 +533,30 @@ impl Hub {
     fn on_loaded(&mut self, key: String, result: Result<Vec<Value>, String>) {
         let waiters = self.loading.remove(&key).unwrap_or_default();
         match result {
-            Ok(events) => { let live = self.buffers.get(&key).cloned().unwrap_or_default(); self.buffers.set(&key, merge_transcript(events, &live)); }
+            Ok(events) => {
+                let live = self.buffers.get(&key).cloned().unwrap_or_default();
+                let merged = merge_transcript(events, &live);
+                self.restore_codex_usage(&key, &merged);
+                self.buffers.set(&key, merged);
+            }
             Err(e) => for (c, _) in &waiters { self.post(c, json!({"type":"error","message":format!("Transcript unavailable: {e}")})); },
         }
         for (c, keep) in waiters {
             if self.clients.get(&c).and_then(|x| x.session.as_ref()).map(|s| s.key() == key).unwrap_or(false) { self.send_selected(&c, keep); }
         }
+    }
+    /// Codex: gauge (context/quota) lấy từ rollout; bộ đếm chỉ ĐIỀN chỗ trống — cộng lại là đếm hai lần lượt cũ.
+    fn restore_codex_usage(&mut self, key: &str, events: &[Value]) {
+        let Some((provider, sid)) = key.split_once('\u{0}') else { return };
+        if !codex::is_codex(provider) { return; }
+        let Some(mut s) = self.store.get(provider, sid).cloned() else { return };
+        let mut u = s.usage.clone().and_then(|u| u.as_object().cloned()).unwrap_or_default(); let before = u.clone();
+        for (k, v) in codex::parser::snapshot(events) { u.insert(k, v); }
+        if !self.is_busy(provider, sid) { for (k, v) in codex::parser::history_counters(events) { if u.get(&k).map(|x| x.is_null()).unwrap_or(true) { u.insert(k, v); } } }
+        if u == before { return; }
+        s.usage = Some(Value::Object(u));
+        self.store.upsert(s.clone());
+        for v in self.viewers(provider, sid) { if let Some(c) = self.clients.get_mut(&v) { c.session = Some(s.clone()); } }
     }
     fn send_selected(&mut self, client: &str, keep_scroll: bool) {
         let Some(c) = self.clients.get(client) else { return };
@@ -434,7 +580,7 @@ impl Hub {
 
     // ---------- message từ client ----------
     fn new_draft(&mut self, client: &str, workspace: Workspace, project: Project, provider: String) {
-        let (model, effort) = self.defaults();
+        let (model, effort) = self.defaults(&provider);
         let draft = Draft { workspace: workspace.clone(), project: project.clone(), provider: provider.clone() };
         if let Some(c) = self.clients.get_mut(client) { *c = Client { tx: c.tx.clone(), session: None, draft: Some(draft), workspace: Some(workspace.clone()), project: Some(project.clone()), model, effort, shown: None }; }
         self.queues.remove(&format!("draft:{client}"));
@@ -451,9 +597,10 @@ impl Hub {
             }
             "openSession" => {
                 let (Some(p), Some(id)) = (id_ok(&m["provider"]), id_ok(&m["id"])) else { return Ok(()) };
+                let id = self.aliases.get(&skey(&p, &id)).cloned().unwrap_or(id);
                 let Some(s) = self.store.get(&p, &id).cloned() else { return Err("That session is gone.".into()) };
-                if s.provider != "claude" { return Err(format!("{} sessions are not available in this build yet.", s.provider)); }
-                let (dm, de) = self.defaults();
+                if s.provider != "claude" && !codex::is_codex(&s.provider) { return Err(format!("{} sessions are not available in this app.", s.provider)); }
+                let (dm, de) = self.defaults(&s.provider);
                 let (ws, pr) = (self.store.workspace(&s.workspace_id).cloned(), self.store.project(&s.project_id).cloned());
                 let c = self.clients.get_mut(client).ok_or("client gone")?;
                 let same = c.draft.as_ref().map(|d| d.provider.clone()).or(c.session.as_ref().map(|x| x.provider.clone())).as_deref() == Some(s.provider.as_str());
@@ -475,8 +622,8 @@ impl Hub {
                 self.new_draft(client, ws, pr, "claude".into());
             }
             "newTab" | "setProvider" => {
-                let provider = if ty == "setProvider" { m["provider"].as_str().unwrap_or("").to_string() } else { "claude".into() };
-                if provider != "claude" { return Err("Only Claude is available in this build — Codex is next.".into()); }
+                let provider = if ty == "setProvider" { m["provider"].as_str().unwrap_or("").to_string() } else { self.provider_of(client) };
+                if provider != "claude" && !codex::is_codex(&provider) { return Err(format!("Unknown provider: {provider}")); }
                 let c = self.clients.get(client).ok_or("client gone")?;
                 match (c.workspace.clone(), c.project.clone()) { (Some(w), Some(p)) => self.new_draft(client, w, p, provider), _ => return Err("Pick a project first.".into()) }
             }
@@ -531,6 +678,7 @@ impl Hub {
                 let c = self.clients.get(client).ok_or("client gone")?;
                 let s = c.session.clone().ok_or("Nothing to compact yet — send a message first.")?;
                 if s.status == "running" || self.is_busy(&s.provider, &s.native_session_id) { return Err("Wait for the current turn to finish before compacting.".into()); }
+                if codex::is_codex(&s.provider) { return self.compact_codex(&s); }
                 let (model, effort) = (c.model.clone(), c.effort.clone());
                 let n = self.resume_turn(&s, "/compact", &[], model, effort)?;
                 self.clients.get_mut(client).unwrap().session = Some(n);
@@ -586,7 +734,7 @@ impl Hub {
     }
     fn session_list(&self) -> Value {
         let ws = &self.store.workspaces;
-        let mut ss: Vec<&Session> = self.store.all().iter().filter(|s| s.provider == "claude").collect();
+        let mut ss: Vec<&Session> = self.store.all().iter().filter(|s| s.provider == "claude" || codex::is_codex(&s.provider)).collect();
         ss.sort_by(|a, b| b.updated_at.partial_cmp(&a.updated_at).unwrap_or(std::cmp::Ordering::Equal));
         let sessions: Vec<Value> = ss.into_iter().take(200).map(|s| {
             let mut v = serde_json::to_value(s).unwrap_or_default();
@@ -596,22 +744,44 @@ impl Hub {
         json!({"workspaces":ws.workspaces,"projects":projects,"sessions":sessions})
     }
     fn choices(&mut self, client: &str, kind: &str) -> Value {
+        let provider = self.provider_of(client);
+        if let Some(cfg) = self.cfg.codex_for(&provider) {
+            let home = cfg.home_dir();
+            let items: Vec<Value> = match kind {
+                "model" => { let cat = codex::catalog::models(&home);
+                    if cat.is_empty() { cfg.models.iter().map(|m| json!({"label":m,"value":m})).collect() } else { cat.iter().map(|m| json!({"label":m.label,"description":m.slug,"value":m.slug})).collect() } }
+                "effort" => { let model = self.clients.get(client).and_then(|c| c.model.clone());
+                    let e = codex::catalog::efforts(model.as_deref(), &home);
+                    let e = if e.is_empty() { ["low", "medium", "high", "xhigh"].iter().map(|x| x.to_string()).collect() } else { e };
+                    e.iter().map(|m| json!({"label":m,"value":m})).collect() }
+                "provider" => Self::providers(),
+                _ => vec![],
+            };
+            return json!({"items":items});
+        }
         let items: Vec<Value> = match kind {
             "model" => self.cfg.claude.models.iter().map(|m| json!({"label":m,"value":m})).collect(),
             "effort" => ["low", "medium", "high", "xhigh", "max"].iter().map(|m| json!({"label":m,"value":m})).collect(),
             "slash" => { let sid = self.clients.get(client).and_then(|c| c.session.as_ref().map(|s| s.native_session_id.clone())); self.slash(sid.as_deref()).iter().map(|c| json!({"label":format!("/{c}"),"value":format!("/{c} ")})).collect() }
-            "provider" => vec![json!({"label":"Claude","value":"claude"})],
+            "provider" => Self::providers(),
             _ => vec![],
         };
         json!({"items":items})
     }
+    fn providers() -> Vec<Value> { ["claude", "codex", "codex-biz"].iter().map(|p| json!({"label":codex::label(p),"value":p})).collect() }
 
     // ---------- nhịp ----------
     fn scan_history(&mut self) {
         if self.scanning { return; }
         self.scanning = true;
         let (projects, max, scan, tx) = (self.store.workspaces.projects.clone(), self.cfg.max_history_files, self.scan.clone(), self.tx.clone());
-        tokio::task::spawn_blocking(move || { let _ = tx.send(Cmd::History(history::discover(&projects, max, &scan))); });
+        let homes: Vec<(String, PathBuf)> = [("codex", &self.cfg.codex), ("codex-biz", &self.cfg.codex_biz)].iter().map(|(p, c)| (p.to_string(), c.home_dir())).collect();
+        let cscan = self.cscan.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut found = history::discover(&projects, max, &scan);
+            for (p, home) in homes { if home.join("sessions").is_dir() { found.extend(chistory::discover(&projects, &home, max, &cscan, &p)); } }
+            let _ = tx.send(Cmd::History(found));
+        });
     }
     fn tick(&mut self) {
         self.ticks += 1;

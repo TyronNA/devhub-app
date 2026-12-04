@@ -35,6 +35,37 @@ impl Default for ClaudeConfig {
     }
 }
 
+/// `codex` và `codexBiz` cùng một dạng; chỉ khác `home` (CODEX_HOME) và lựa chọn model/effort.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CodexConfig {
+    pub executable: String,
+    /// Rỗng = `model` trong config.toml của CODEX_HOME đó.
+    pub model: String,
+    pub effort: String,
+    /// Chỉ dùng khi không đọc được catalog (`codex debug models` / `models_cache.json`).
+    pub models: Vec<String>,
+    /// `-c sandbox_mode`. `codex exec` ép approval `never`: sandbox chặn là chết, không xin quyền được.
+    pub sandbox: String,
+    pub writable_roots: Vec<String>,
+    pub developer_instructions: String,
+    /// Rỗng = `$CODEX_HOME` hoặc `~/.codex`.
+    pub home: String,
+}
+impl Default for CodexConfig {
+    fn default() -> Self {
+        Self { executable: "codex".into(), model: String::new(), effort: String::new(), models: vec![], sandbox: "workspace-write".into(),
+            writable_roots: vec![], developer_instructions: String::new(), home: String::new() }
+    }
+}
+impl CodexConfig {
+    pub fn home_dir(&self) -> PathBuf {
+        if !self.home.trim().is_empty() { return expand_home(self.home.trim()); }
+        std::env::var("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|_| home().join(".codex"))
+    }
+}
+fn codex_biz_default() -> CodexConfig { CodexConfig { home: "~/.codex-biz".into(), ..CodexConfig::default() } }
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Config {
@@ -45,10 +76,18 @@ pub struct Config {
     pub max_concurrent_turns: usize,
     pub max_history_files: usize,
     pub claude: ClaudeConfig,
+    pub codex: CodexConfig,
+    pub codex_biz: CodexConfig,
 }
 impl Default for Config {
     fn default() -> Self {
-        Self { passcode: String::new(), port: 39643, lan: false, max_concurrent_turns: 4, max_history_files: 1500, claude: ClaudeConfig::default() }
+        Self { passcode: String::new(), port: 39643, lan: false, max_concurrent_turns: 4, max_history_files: 1500, claude: ClaudeConfig::default(),
+            codex: CodexConfig::default(), codex_biz: codex_biz_default() }
+    }
+}
+impl Config {
+    pub fn codex_for(&self, provider: &str) -> Option<&CodexConfig> {
+        match provider { "codex" => Some(&self.codex), "codex-biz" => Some(&self.codex_biz), _ => None }
     }
 }
 
@@ -97,9 +136,29 @@ pub fn strip_jsonc(src: &str) -> String {
     String::from_utf8(out).unwrap_or_default()
 }
 
+fn vscode_settings_value() -> Option<Value> {
+    let text = std::fs::read_to_string(vscode_settings()).ok()?;
+    serde_json::from_str::<Value>(&strip_jsonc(&text)).ok()
+}
+/// Extension dùng chung executable/sandbox/writableRoots/developerInstructions cho cả hai acc Codex.
+fn import_codex(cfg: &mut Config, v: &Value) {
+    let s = |k: &str| v.get(k).and_then(|x| x.as_str()).map(String::from);
+    let list = |k: &str| v.get(k).and_then(|x| x.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>());
+    for (c, ns) in [(&mut cfg.codex, "codex"), (&mut cfg.codex_biz, "codexBiz")] {
+        if let Some(x) = s("devHub.codex.executable") { c.executable = x; }
+        if let Some(x) = s("devHub.codex.sandbox") { c.sandbox = x; }
+        if let Some(x) = list("devHub.codex.writableRoots") { c.writable_roots = x; }
+        if let Some(x) = s("devHub.codex.developerInstructions") { c.developer_instructions = x; }
+        if let Some(x) = s(&format!("devHub.{ns}.model")) { c.model = x; }
+        if let Some(x) = s(&format!("devHub.{ns}.effort")) { c.effort = x; }
+        if let Some(x) = list(&format!("devHub.{ns}.models")).filter(|x| !x.is_empty()) { c.models = x; }
+    }
+    if let Some(x) = s("devHub.codex.bizHome") { cfg.codex_biz.home = x; }
+}
+
 fn import_vscode(cfg: &mut Config) -> bool {
-    let Ok(text) = std::fs::read_to_string(vscode_settings()) else { return false };
-    let Ok(v) = serde_json::from_str::<Value>(&strip_jsonc(&text)) else { return false };
+    let Some(v) = vscode_settings_value() else { return false };
+    import_codex(cfg, &v);
     let s = |k: &str| v.get(k).and_then(|x| x.as_str()).map(String::from);
     let c = &mut cfg.claude;
     if let Some(x) = s("devHub.mobile.passcode") { cfg.passcode = x; }
@@ -127,11 +186,27 @@ fn import_vscode(cfg: &mut Config) -> bool {
     true
 }
 
+fn save(file: &Path, cfg: &Config) {
+    if let Ok(text) = serde_json::to_string_pretty(cfg) {
+        let _ = crate::store::write_atomic(file, text.as_bytes());
+        #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600)); }
+    }
+}
+
 pub fn load(dir: &Path) -> Config {
     let file = dir.join("config.json");
     if let Ok(text) = std::fs::read_to_string(&file) {
-        match serde_json::from_str::<Config>(&strip_jsonc(&text)) {
-            Ok(c) => return c,
+        let clean = strip_jsonc(&text);
+        match serde_json::from_str::<Config>(&clean) {
+            Ok(mut c) => {
+                // config.json có từ bản chỉ-Claude: khoá `codex` vắng ⇒ nhập một lần từ VS Code rồi ghi lại.
+                let has = serde_json::from_str::<Value>(&clean).ok().map(|v| v.get("codex").is_some()).unwrap_or(true);
+                if !has {
+                    if let Some(v) = vscode_settings_value() { import_codex(&mut c, &v); eprintln!("devhub: đã nhập cấu hình Codex từ VS Code"); }
+                    save(&file, &c);
+                }
+                return c;
+            }
             Err(e) => eprintln!("devhub: config.json không đọc được ({e}); dùng mặc định, KHÔNG ghi đè file"),
         }
         return Config::default();
@@ -139,10 +214,7 @@ pub fn load(dir: &Path) -> Config {
     let mut cfg = Config::default();
     let imported = import_vscode(&mut cfg);
     let _ = std::fs::create_dir_all(dir);
-    if let Ok(text) = serde_json::to_string_pretty(&cfg) {
-        let _ = crate::store::write_atomic(&file, text.as_bytes());
-        #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)); }
-    }
+    save(&file, &cfg);
     if imported { eprintln!("devhub: đã nhập cấu hình từ VS Code → {}", file.display()); }
     cfg
 }

@@ -106,7 +106,7 @@ fn signal(pids: &[u32], sig: &str) {
     let _ = std::process::Command::new("kill").arg(format!("-{sig}")).args(pids.iter().map(|p| p.to_string())).stderr(Stdio::null()).status();
 }
 /// Chụp cây con TRƯỚC khi bố chết — bố chết rồi thì cháu về launchd, không lần ra nữa.
-async fn kill_tree(pid: u32) {
+pub async fn kill_tree(pid: u32) {
     let kids = tokio::task::spawn_blocking(move || descendants(pid)).await.unwrap_or_default();
     signal(&[pid], "TERM"); signal(&kids.iter().rev().copied().collect::<Vec<_>>(), "TERM");
     tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
