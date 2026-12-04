@@ -49,6 +49,8 @@ pub struct AppState {
     pub desktop_key: Mutex<Option<String>>,
     attempts: Mutex<HashMap<String, (u32, u128)>>,
     roots: Vec<PathBuf>,
+    /// Đưa cửa sổ lên — cửa sổ gắn vào sau khi event loop có; headless thì không bao giờ có.
+    pub show: Mutex<Option<crate::window::Shower>>,
 }
 
 fn now() -> u128 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0) }
@@ -71,7 +73,7 @@ impl AppState {
         for p in [home.clone(), PathBuf::from("/tmp"), std::env::temp_dir(), attachments, crate::claude::parser::tool_image_dir()] {
             roots.push(p.clone()); if let Ok(r) = std::fs::canonicalize(&p) { roots.push(r); }
         }
-        Arc::new(AppState { hub, token: Mutex::new(token), token_file, passcode, desktop_key: Mutex::new(None), attempts: Mutex::new(HashMap::new()), roots })
+        Arc::new(AppState { hub, token: Mutex::new(token), token_file, passcode, desktop_key: Mutex::new(None), attempts: Mutex::new(HashMap::new()), roots, show: Mutex::new(None) })
     }
     fn authed(&self, h: &HeaderMap) -> bool {
         let Some(c) = h.get(header::COOKIE).and_then(|v| v.to_str().ok()) else { return false };
@@ -94,6 +96,7 @@ pub fn router(st: Arc<AppState>) -> Router {
     Router::new()
         .route("/", get(index)).route("/index.html", get(index))
         .route("/api/login", post(login))
+        .route("/api/show", post(show))
         .route("/api/desktop", get(desktop))
         .route("/manifest.webmanifest", get(manifest))
         .route("/assets/{name}", get(assets))
@@ -202,6 +205,13 @@ async fn stream_route(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response
     r.headers_mut().insert(header::CACHE_CONTROL, "no-store, no-transform".parse().unwrap());
     r.headers_mut().insert("x-accel-buffering", "no".parse().unwrap());
     r
+}
+
+/// Bản thứ hai của app (mở từ Finder khi LaunchAgent đã chạy một bản) gọi vào đây rồi tự thoát.
+/// Chỉ nhận từ máy này: việc duy nhất là hiện cửa sổ, nhưng LAN không có lý do gì chạm tới.
+async fn show(State(st): State<Arc<AppState>>, ConnectInfo(addr): ConnectInfo<SocketAddr>) -> Response {
+    if !addr.ip().is_loopback() { return text(StatusCode::FORBIDDEN, "loopback only"); }
+    match st.show.lock().unwrap().as_ref() { Some(f) => { f(); text(StatusCode::OK, "devhub") } None => text(StatusCode::OK, "devhub headless") }
 }
 
 async fn ask<T>(st: &AppState, f: impl FnOnce(oneshot::Sender<T>) -> Cmd) -> Option<T> { let (tx, rx) = oneshot::channel(); st.hub.send(f(tx)).ok()?; rx.await.ok() }

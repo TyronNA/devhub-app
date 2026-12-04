@@ -27,6 +27,8 @@ const MAX_BUFFERED_SESSIONS: usize = 12;
 pub enum Cmd {
     Connect { tx: UnboundedSender<String>, reply: oneshot::Sender<String> },
     Disconnect { id: String },
+    /// Số chat đang chạy — ⌘Q hỏi lại khi > 0.
+    Running { reply: oneshot::Sender<usize> },
     Msg { client: String, body: Value, reply: oneshot::Sender<bool> },
     Sessions { limit: usize, per_project: usize, reply: oneshot::Sender<Value> },
     Ports { reply: oneshot::Sender<Value> },
@@ -194,7 +196,9 @@ pub fn start(cfg: Config, data: PathBuf) -> UnboundedSender<Cmd> {
         seen: VecDeque::new(), known_slash, scan: Arc::new(history::ScanCache::default()), tx: tx.clone(), proc_tx, codex_tx, cturns: HashMap::new(), next_turn: 1,
         compacting: HashSet::new(), cscan: Arc::new(chistory::ScanCache::default()), aliases: HashMap::new(),
         pins, git: HashMap::new(), focused: None, totp, cli_drifts: vec![], ticks: 0, scanning: false };
-    tokio::spawn(hub.run(rx));
+    // Actor panic thì app còn sống mà vô dụng ("hub down"); thoát mã lỗi để launchd mở lại.
+    let actor = tokio::spawn(hub.run(rx));
+    tokio::spawn(async move { if let Err(e) = actor.await { if e.is_panic() { eprintln!("devhub: hub panic — thoát (70) để launchd mở lại"); std::process::exit(70); } } });
     let t = tx.clone();
     tokio::spawn(async move { let mut iv = tokio::time::interval(std::time::Duration::from_secs(1)); loop { iv.tick().await; if t.send(Cmd::Tick).is_err() { break; } } });
     tx
@@ -214,6 +218,7 @@ impl Hub {
                     if !self.cli_drifts.is_empty() { self.post(&id, json!({"type":"cliUpdates","drifts":self.cli_drifts})); }
                     let _ = reply.send(id);
                 }
+                Cmd::Running { reply } => { let _ = reply.send(self.active.len() + self.out_of_turn.len() + self.compacting.len()); }
                 Cmd::Disconnect { id } => {
                     if let Some(c) = self.clients.remove(&id) {
                         // CLI chặn tới khi có control_response: tab đóng mà không deny thì lượt treo.

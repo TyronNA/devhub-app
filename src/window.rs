@@ -20,16 +20,28 @@ fn open_external(origin: &str, url: &str) {
     let _ = std::process::Command::new(opener).arg(target).spawn();
 }
 
-pub fn run(url: String, origin: String, on_focus: impl Fn(bool) + 'static, on_close: impl FnOnce() + 'static) -> ! {
+pub enum Ui { Open(String), Show, Quit, QuitNow }
+/// Hàm gọi từ thread khác để đưa cửa sổ lên (bản thứ hai của app mở ra thì gọi cái này rồi thoát).
+pub type Shower = Box<dyn Fn() + Send + Sync>;
+
+/// × chỉ ẩn cửa sổ: server, điện thoại và các lượt đang chạy sống tiếp — đóng cửa sổ mà tắt cả app là
+/// mất kết nối từ xa. Thoát thật chỉ qua ⌘Q (hỏi lại nếu còn chat chạy) hoặc macOS terminate.
+pub fn run(url: String, origin: String, on_focus: impl Fn(bool) + 'static, running: impl Fn() -> usize + 'static, on_exit: impl FnOnce() + 'static, set_show: impl FnOnce(Shower)) -> ! {
     // Bấm thông báo (main thread, delegate) ⇒ user event ⇒ chạy JS mở đúng chat trong cửa sổ này.
-    let event_loop = EventLoopBuilder::<String>::with_user_event().build();
+    let event_loop = EventLoopBuilder::<Ui>::with_user_event().build();
     let proxy = event_loop.create_proxy();
-    crate::notify::init(Box::new(move |k| { let _ = proxy.send_event(k); }));
+    crate::notify::init(Box::new(move |k| { let _ = proxy.send_event(Ui::Open(k)); }));
+    let p = event_loop.create_proxy(); set_show(Box::new(move || { let _ = p.send_event(Ui::Show); }));
     // WKWebView không tự có phím Cmd+C/V/Z/A: phải có menu Edit với item định sẵn.
     #[cfg(target_os = "macos")]
     let _menu = {
         use muda::{Menu, PredefinedMenuItem as P, Submenu};
-        let app = Submenu::with_items("Dev Hub", true, &[&P::hide(None), &P::separator(), &P::quit(None)]).ok();
+        use muda::accelerator::{Accelerator, Code, Modifiers};
+        // Không dùng P::quit: `terminate:` thoát thẳng, không hỏi dù còn chat đang chạy.
+        let quit = muda::MenuItem::with_id("quit", "Quit Dev Hub", true, Some(Accelerator::new(Modifiers::META, Code::KeyQ)));
+        let p = event_loop.create_proxy();
+        muda::MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: muda::MenuEvent| { if e.id == "quit" { let _ = p.send_event(Ui::Quit); } })));
+        let app = Submenu::with_items("Dev Hub", true, &[&P::hide(None), &P::separator(), &quit]).ok();
         let edit = Submenu::with_items("Edit", true, &[&P::undo(None), &P::redo(None), &P::separator(), &P::cut(None), &P::copy(None), &P::paste(None), &P::select_all(None)]).ok();
         let win = Submenu::with_items("Window", true, &[&P::minimize(None), &P::close_window(None)]).ok();
         let menu = Menu::new();
@@ -43,21 +55,33 @@ pub fn run(url: String, origin: String, on_focus: impl Fn(bool) + 'static, on_cl
     let _webview = WebViewBuilder::new()
         .with_url(url)
         .with_devtools(cfg!(debug_assertions))
+        // Trang xác nhận "vẫn thoát" qua window.ipc — chỉ cửa sổ này có, điện thoại không thoát được app.
+        .with_ipc_handler({ let p = event_loop.create_proxy(); move |r| { if r.body() == "quit-now" { let _ = p.send_event(Ui::QuitNow); } } })
         .with_new_window_req_handler(move |u, _| { open_external(&o, &u); NewWindowResponse::Deny })
         // Trang lạ không được chiếm cửa sổ (link markdown bấm thẳng, không qua window.open).
         .with_navigation_handler(move |u| { if u.starts_with(&origin) || u.starts_with("about:") { true } else { open_external(&origin, &u); false } })
         .build(&window).expect("không tạo được webview");
-    let mut on_close = Some(on_close);
+    let mut on_exit = Some(on_exit);
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
+        let show = |w: &tao::window::Window| { w.set_visible(true); w.set_minimized(false); w.set_focus(); };
         match event {
             Event::WindowEvent { event: WindowEvent::Focused(f), .. } => on_focus(f),
-            Event::UserEvent(k) => {
-                window.set_visible(true); window.set_minimized(false); window.set_focus();
+            Event::UserEvent(Ui::Open(k)) => {
+                show(&window);
                 // Chỉ chuyền "provider|id" dạng JSON string: không bao giờ ghép chuỗi thô vào JS.
                 let _ = _webview.evaluate_script(&format!("window.devhubOpen&&window.devhubOpen({})", serde_json::to_string(&k).unwrap_or_default()));
             }
-            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => { if let Some(f) = on_close.take() { f(); } *flow = ControlFlow::Exit; }
+            Event::UserEvent(Ui::Show) | Event::Reopen { .. } => show(&window),
+            Event::UserEvent(Ui::Quit) => {
+                let n = running();
+                if n == 0 { *flow = ControlFlow::Exit; }
+                else { show(&window); let _ = _webview.evaluate_script(&format!("window.devhubConfirmQuit&&window.devhubConfirmQuit({n})")); }
+            }
+            Event::UserEvent(Ui::QuitNow) => *flow = ControlFlow::Exit,
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => { window.set_visible(false); on_focus(false); }
+            // Mọi đường thoát (⌘Q, Dock Quit, logout = `terminate:`) đều đi qua đây: tắt êm ở MỘT chỗ.
+            Event::LoopDestroyed => { if let Some(f) = on_exit.take() { f(); } }
             _ => {}
         }
     })

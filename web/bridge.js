@@ -888,6 +888,11 @@
   // (lúc được lúc không). Chỉ tắt khi có chuột; trên điện thoại autocorrect là của bàn phím, giữ nguyên.
   if(isDesk()){var ta=document.getElementById('input');if(ta){ta.setAttribute('spellcheck','false');ta.setAttribute('autocorrect','off');ta.setAttribute('autocomplete','off');ta.setAttribute('autocapitalize','off');}}
   window.devhubOpen=function(k){if(typeof k==='string'&&k.indexOf('|')>0)openPicked({value:k});};
+  // ⌘Q khi còn chat chạy: cửa sổ hỏi ở đây, trả lời qua window.ipc (chỉ cửa sổ desktop có).
+  window.devhubConfirmQuit=function(n){
+    openSheet('Quit Dev Hub? '+n+' chat'+(n>1?'s are':' is')+' still running',[{label:'Quit anyway',description:'stops the running '+(n>1?'turns':'turn')+'; history stays',value:'quit'},{label:'Cancel',value:'no'}],
+      function(it){if(it.value==='quit'&&window.ipc&&window.ipc.postMessage)window.ipc.postMessage('quit-now');});
+  };
   window.addEventListener('resize',applyDock);
   renderTabs();
   applyDock();

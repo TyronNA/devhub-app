@@ -26,6 +26,34 @@ fn adopt_login_path() {
     }
 }
 
+unsafe extern "C" { fn dup2(a: i32, b: i32) -> i32; fn isatty(fd: i32) -> i32; }
+/// Mở từ Finder/launchd thì stderr đi vào hư không: mọi `eprintln!` (lỗi ghi file, login bị từ chối,
+/// panic) mất sạch. Chạy trong terminal thì để nguyên. File > 5 MB thì xoay sang `.1`.
+fn log_to_file(dir: &std::path::Path) {
+    if unsafe { isatty(2) } == 1 { return; }
+    let f = dir.join("devhub.log");
+    if std::fs::metadata(&f).map(|m| m.len() > 5 << 20).unwrap_or(false) { let _ = std::fs::rename(&f, dir.join("devhub.log.1")); }
+    let _ = std::fs::create_dir_all(dir);
+    let Ok(h) = std::fs::OpenOptions::new().create(true).append(true).open(&f) else { return };
+    use std::os::unix::io::IntoRawFd;
+    unsafe { dup2(h.into_raw_fd(), 2); }
+    let when = std::process::Command::new("date").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    eprintln!("==== devhub {} pid {} — {when}", env!("CARGO_PKG_VERSION"), std::process::id());
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |i| { let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0); eprintln!("devhub: PANIC (unix {t})"); prev(i); }));
+}
+
+/// Đã có Dev Hub giữ port này (LaunchAgent mở sẵn, rồi người dùng bấm app trong Finder) ⇒ nhờ bản đó
+/// hiện cửa sổ và thoát, TRƯỚC khi đụng vào store. Port bị thứ khác giữ thì để luồng cũ lo.
+fn hand_over(port: u16) -> bool {
+    use std::io::{Read, Write};
+    let Ok(mut c) = std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), std::time::Duration::from_millis(500)) else { return false };
+    let _ = c.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+    if c.write_all(b"POST /api/show HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").is_err() { return false; }
+    let mut r = String::new(); let _ = c.read_to_string(&mut r);
+    r.starts_with("HTTP/1.1 200") && r.contains("devhub")
+}
+
 fn lan_ip() -> Option<String> {
     // Không gửi gì đi: connect UDP chỉ để hỏi kernel route ra LAN dùng địa chỉ nào.
     let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?; s.connect("192.168.1.1:9").ok()?;
@@ -42,6 +70,10 @@ fn main() {
     let mut cfg = config::load(&data);
     if let Some(i) = args.iter().position(|a| a == "--port") { if let Some(p) = args.get(i + 1).and_then(|x| x.parse().ok()) { cfg.port = p; } }
     if args.iter().any(|a| a == "--lan") { cfg.lan = true; }
+    if !headless {
+        log_to_file(&data.join("devhub"));
+        if cfg.port != 0 && hand_over(cfg.port) { eprintln!("devhub: đã có bản đang chạy ở port {} — đưa cửa sổ đó lên rồi thoát", cfg.port); return; }
+    }
     // Không passcode hợp lệ thì không mở ra LAN: cả mạng chạm được một endpoint chạy CLI.
     let lan = cfg.lan && server::passcode_ok(&cfg.passcode);
     if cfg.lan && !lan { eprintln!("devhub: chưa có passcode hợp lệ (4 số, hoặc ≥8 ký tự) trong config.json — chỉ nghe trên loopback"); }
@@ -64,8 +96,9 @@ fn main() {
     eprintln!("devhub: http://127.0.0.1:{port}  (data: {})", data.display());
     if lan { if let Some(ip) = lan_ip() { eprintln!("devhub: điện thoại → http://{ip}:{port}"); } }
 
-    let focus_tx = hub_tx.clone();
+    let focus_tx = hub_tx.clone(); let run_tx = hub_tx.clone();
     let shutdown = move |rt: &tokio::runtime::Runtime| {
+        eprintln!("devhub: tắt êm — ghi store, đóng CLI");
         rt.block_on(async {
             let (tx, rx) = tokio::sync::oneshot::channel();
             if hub_tx.send(hub::Cmd::Shutdown { reply: tx }).is_ok() { let _ = tokio::time::timeout(std::time::Duration::from_secs(3), rx).await; }
@@ -81,5 +114,7 @@ fn main() {
     let key = uuid::Uuid::new_v4().simple().to_string();
     *state.desktop_key.lock().unwrap() = Some(key.clone());
     let origin = format!("http://127.0.0.1:{port}");
-    window::run(format!("{origin}/api/desktop?k={key}"), origin, move |f| { let _ = focus_tx.send(hub::Cmd::Focus(f)); }, move || shutdown(&rt));
+    let running = move || { let (tx, rx) = tokio::sync::oneshot::channel(); if run_tx.send(hub::Cmd::Running { reply: tx }).is_err() { return 0; } rx.blocking_recv().unwrap_or(0) };
+    let st = state.clone();
+    window::run(format!("{origin}/api/desktop?k={key}"), origin, move |f| { let _ = focus_tx.send(hub::Cmd::Focus(f)); }, running, move || shutdown(&rt), move |f| { *st.show.lock().unwrap() = Some(f); });
 }
