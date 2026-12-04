@@ -15,6 +15,8 @@ node tests/e2e/run.js target/debug/devhub     # real binary + fake claude/codex 
 ## Traps
 
 - Chats here are usually child processes of the running app: quitting/restarting it kills the session.
+- The installed app runs under LaunchAgent `local.devhub.app` (a crash relaunches it, ⌘Q does not); its
+  stderr is `~/Library/Application Support/devhub/devhub/devhub.log` — read that first when it misbehaves.
 - `web/*` is `include_str!`'d: a CSS/JS change needs a rebuild + app restart, not a page reload.
 - `~/Library/Application Support/devhub/devhub/{workspaces,sessions}.json` are held in memory by the
   running app — edits to the files get overwritten. Change projects through the app or `/api/msg`

@@ -26,7 +26,15 @@ cargo build --release
 scripts/bundle-macos.sh            # dist/Dev Hub.app + zip (ad-hoc signed)
 INSTALL=1 scripts/bundle-macos.sh  # …and copy into ~/Applications
 UNIVERSAL=1 scripts/bundle-macos.sh  # arm64 + x86_64 (needs the x86_64 rustup target)
+scripts/launch-agent.sh install    # LaunchAgent: start at login, relaunch after a crash
 ```
+
+The window app stays up when its window closes: × / ⌘W only hide it (the Dock icon brings it
+back), so the phone and running turns keep going. ⌘Q quits, asking first if a chat is running;
+every exit path writes the store and stops the CLIs. A clean ⌘Q exits 0 and launchd leaves it
+alone; a crash or a panic in the hub (exit 70) is relaunched. Opening a second copy while one is
+up only brings the first window forward (loopback `POST /api/show`) and exits. Launched from
+Finder or launchd, stderr goes to `devhub/devhub.log` (rotated at 5 MB, panics included).
 
 The release profile is LTO + one codegen unit + stripped: 3.7 MB binary, 1.8 MB zipped app.
 The icon is drawn by `scripts/make-icon.py` (Pillow) and committed as `assets/AppIcon.icns`, so
@@ -53,7 +61,8 @@ src/store.rs     sessions.json (last 7 days) + sessions-archive.json (older, rew
 src/config.rs    config.json + one-time import of the extension's settings
 src/claude/      process (one long-lived CLI per session), stream-json parser, history scan, accounts
 src/codex/       exec per turn + app-server compaction, live/rollout parsers, history scan, model catalog
-src/window.rs    native window + Edit menu (WKWebView has no Cmd+C/V without one)
+src/main.rs      login-shell PATH, log file, hand-over to a running copy, graceful shutdown
+src/window.rs    native window, × hides, ⌘Q asks while running, Edit menu (WKWebView has no Cmd+C/V without one)
 src/notify.rs    system notifications as Dev Hub itself; clicking one opens that chat
 src/git.rs       git chip: dirty files vs HEAD, ahead/behind upstream
 src/ports.rs     listening TCP ports grouped by project (lsof)
@@ -61,9 +70,11 @@ src/agents.rs    long-running bots: make status/start/stop/logs + threads from t
 src/vpn.rs       VPN up/down with an OTP spliced into the configured command
 src/totp.rs      2FA codes (RFC 6238); secrets in devhub/totp.json, 0600, never sent to a client
 src/cli.rs       claude/codex version drift vs the npm registry (the app's only Internet call)
-web/             chat.js / chat.css from the extension unchanged; bridge.js / mobile.css add the app-only drawer actions
+web/             chat.js / chat.css forked from the extension (desktop keys, memory fixes); bridge.js fakes the
+                 VS Code API over SSE/POST + app-only drawer actions; mobile.css / desktop.css per form factor
 tests/e2e/       real binary + fake CLI over HTTP: `node tests/e2e/run.js target/debug/devhub`
-scripts/soak*.js host and page soak over a copy of real data: RSS, heap, DOM, broken images
+scripts/         bundle-macos.sh, launch-agent.sh, make-icon.py; soak*.js = host and page soak over a copy of
+                 real data: RSS, heap, DOM, broken images
 ```
 
 ## Status
@@ -74,8 +85,9 @@ In daily use on macOS; the VS Code extension it replaces is retired on this mach
 - **Desktop window:** a pinned workspace → project → chat tree (☰ / ⌘B), a tab strip, Enter sends,
   ⇧Enter is a newline, ⌘⇧] / ⌘⇧[ jump between running chats.
 - **Tools:** ports, agents, git chip, VPN, 2FA codes, notifications, CLI update check.
-- **Phone:** the same page with a swipe drawer and a flat list. Checked in an emulated iPhone viewport
-  only — never on a real device.
+- **Phone:** the same page with a swipe drawer and a flat list, used daily as a Home Screen PWA on
+  the owner's iPhone. Only the PWA composer gap (24px) was tuned on the device; the rest of the
+  layout was checked in an emulated iPhone viewport.
 - **Not built:** Planner (dropped), a file viewer (clicking a non-media path only says so), Linux
   packaging, a stable signature (ad-hoc signing makes macOS ask for folder access again after a rebuild).
 
