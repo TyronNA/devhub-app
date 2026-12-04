@@ -11,9 +11,10 @@ One lightweight window for Claude Code and Codex sessions across many repos — 
   per turn; Codex assigns the session id mid-stream, so the hub rekeys the session from a
   `pending:` placeholder. Compaction goes through `codex app-server` — `/compact` sent to `exec`
   is only a prompt.
-- **No Node, no Electron, no VS Code.** Measured on macOS: ~164 MB for the app process plus
-  ~100 MB of WebKit helpers, against ~1.4 GB for the VS Code window it replaces. The `claude` CLI
-  processes cost the same either way (~200–300 MB each, reclaimed after `idleMinutes`).
+- **No Node, no Electron, no VS Code.** Measured on macOS (2026-12-04, idle, real data):
+  156 MB for the app process plus at most 129 MB of WebKit helpers, against 1,354 MB across the
+  15 processes of the VS Code window it replaced. The `claude`/`codex` CLI processes cost the same
+  either way (~200–400 MB each, reclaimed after `idleMinutes`).
 
 ## Run
 
@@ -27,30 +28,55 @@ INSTALL=1 scripts/bundle-macos.sh  # …and copy into ~/Applications
 UNIVERSAL=1 scripts/bundle-macos.sh  # arm64 + x86_64 (needs the x86_64 rustup target)
 ```
 
-The release profile is LTO + one codegen unit + stripped: 3.2 MB binary, 1.5 MB zipped app.
+The release profile is LTO + one codegen unit + stripped: 3.7 MB binary, 1.8 MB zipped app.
 The icon is drawn by `scripts/make-icon.py` (Pillow) and committed as `assets/AppIcon.icns`, so
 bundling needs no Python.
 
 Data lives in `~/Library/Application Support/devhub` (macOS) or `~/.local/share/devhub` (Linux).
 On first run it imports `devHub.*` settings plus `workspaces.json`/`sessions.json` from the old
 VS Code extension — copied, never shared, so both can run side by side (port 39643 vs 39642).
+There is no sync after that: chats are re-discovered from the CLIs' own transcripts every 60 s,
+but names, statuses and projects added on the extension side stay there. To move again, quit the
+app and copy the two files over (the app holds them in memory and would write its copy back).
+Images pasted into old chats still point into the extension's `globalStorage/…/attachments` —
+keep that folder.
 
 ## Layout
 
 ```
 src/hub.rs       the actor that owns all state: sessions, clients, queues, permissions, processes
-src/server.rs    HTTP routes, passcode login, SSE, media file gate
+src/server.rs    HTTP routes, passcode login, SSE, media file gate (Range-aware), sign-out-others
+src/store.rs     sessions.json / workspaces.json, same format as the extension
+src/config.rs    config.json + one-time import of the extension's settings
 src/claude/      process (one long-lived CLI per session), stream-json parser, history scan, accounts
 src/codex/       exec per turn + app-server compaction, live/rollout parsers, history scan, model catalog
 src/window.rs    native window + Edit menu (WKWebView has no Cmd+C/V without one)
+src/notify.rs    system notifications as Dev Hub itself; clicking one opens that chat
+src/git.rs       git chip: dirty files vs HEAD, ahead/behind upstream
+src/ports.rs     listening TCP ports grouped by project (lsof)
+src/agents.rs    long-running bots: make status/start/stop/logs + threads from the bot's SQLite
+src/vpn.rs       VPN up/down with an OTP spliced into the configured command
+src/totp.rs      2FA codes (RFC 6238); secrets in devhub/totp.json, 0600, never sent to a client
+src/cli.rs       claude/codex version drift vs the npm registry (the app's only Internet call)
 web/             chat.js / chat.css from the extension unchanged; bridge.js / mobile.css add the app-only drawer actions
 tests/e2e/       real binary + fake CLI over HTTP: `node tests/e2e/run.js target/debug/devhub`
+scripts/soak*.js host and page soak over a copy of real data: RSS, heap, DOM, broken images
 ```
 
 ## Status
 
-Claude and Codex (both accounts). Agents, the ports view and the git status chip are not ported
-yet. Codex config lives under `codex` / `codexBiz` in `config.json`, imported once from the
+In daily use on macOS; the VS Code extension it replaces is retired on this machine.
+
+- **Chats:** Claude and Codex (both accounts), queueing, permissions, images, compaction.
+- **Desktop window:** a pinned workspace → project → chat tree (☰ / ⌘B), a tab strip, Enter sends,
+  ⇧Enter is a newline, ⌘⇧] / ⌘⇧[ jump between running chats.
+- **Tools:** ports, agents, git chip, VPN, 2FA codes, notifications, CLI update check.
+- **Phone:** the same page with a swipe drawer and a flat list. Checked in an emulated iPhone viewport
+  only — never on a real device.
+- **Not built:** Planner (dropped), a file viewer (clicking a non-media path only says so), Linux
+  packaging, a stable signature (ad-hoc signing makes macOS ask for folder access again after a rebuild).
+
+Codex config lives under `codex` / `codexBiz` in `config.json`, imported once from the
 extension's `devHub.codex.*` settings.
 
 ## License
