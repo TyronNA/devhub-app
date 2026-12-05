@@ -237,7 +237,8 @@
   }
   function sessionItems(list){
     return list.map(function(x){
-      return {label:x.name||x.title,description:x.projectName+' · '+x.provider+' · '+x.status+' · '+ago(x.updatedAt),
+      // Thời gian đứng ĐẦU: tên project dài (mong-giang-ho-cocos2d) đẩy nó ra khỏi dòng và bị cắt bằng dấu ….
+      return {label:x.name||x.title,description:ago(x.updatedAt)+' · '+x.projectName+' · '+x.provider+' · '+x.status,
               value:x.provider+'|'+x.nativeSessionId};
     });
   }

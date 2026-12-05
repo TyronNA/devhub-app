@@ -174,8 +174,8 @@ button#send{width:38px;height:38px;border-radius:50%;font-size:20px}
 .sheet-tools{display:flex;gap:2px}
 .sheet-line{display:flex;align-items:stretch}
 .sheet-line[hidden]{display:none}
-.sheet-line .sheet-row{flex:1 1 auto;min-width:0}
-/* ⋯ là glyph mảnh: màu phụ + 17px thì trên nền tối gần như biến mất (owner báo trên iPhone) ⇒ màu chữ chính, to, đậm, vùng chạm ≥44px. */
-.sheet-more{flex:0 0 auto;min-width:48px;background:none;border:none;color:var(--vscode-foreground);font-size:24px;font-weight:700;line-height:1;padding:0 12px;border-bottom:1px solid var(--vscode-panel-border)}
+.sheet-line .sheet-row{flex:1 1 auto;min-width:0;padding-right:4px}
+/* ⋯ là glyph mảnh: màu phụ thì trên nền tối gần như biến mất ⇒ màu chữ chính + đậm; padding hẹp vì mỗi px ở đây là px mất của tên chat. */
+.sheet-more{flex:0 0 auto;background:none;border:none;color:var(--vscode-foreground);font-size:20px;font-weight:700;line-height:1;padding:0 8px 0 2px;border-bottom:1px solid var(--vscode-panel-border)}
 .sheet-section{padding:8px 16px 4px;font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--vscode-descriptionForeground)}
 .sheet-ok{margin-left:8px;font:inherit;font-weight:600;background:var(--accent);color:#fff;border:none;border-radius:8px;padding:8px 14px}
