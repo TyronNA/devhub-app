@@ -647,7 +647,7 @@ function renderAll(){const m=$('messages');m.textContent='';pendingRows=new Map(
   else{const frag=document.createDocumentFragment();
     // Chỉ trang mobile gửi `older` (nó chỉ nhận đuôi transcript); panel không bao giờ thấy nút này.
     if(state.older>0){const b=el('button','chip older','Load '+Math.min(state.older,200)+' earlier ('+state.older+' hidden)');
-      b.addEventListener('click',()=>{b.disabled=true;vscode.postMessage({type:'loadOlder'})});frag.appendChild(b)}
+      b.addEventListener('click',loadOlder);frag.appendChild(b)}
     for(const e of state.events)addEvent(e,frag);
     m.appendChild(frag);
     while(m.children.length>1500)m.removeChild(m.firstElementChild);
@@ -661,7 +661,7 @@ function focusInput(){if(TOUCH)return;const a=document.activeElement;
 window.addEventListener('message',ev=>{const x=ev.data;
   // Tới sau transcript (panel cũ, hoặc trang mobile tải trước khi server có nó): vẽ lại cho media hiện.
   if(x.type==='mediaBase'){const b=String(x.base||'');if(b!==mediaBase){mediaBase=b;if(state.events.length)renderAll()}return}
-  if(x.type==='sessionSelected'){const m=$('messages'),fromEnd=x.keepScroll?m.scrollHeight-m.scrollTop:0;
+  if(x.type==='sessionSelected'){olderPending=false;const m=$('messages'),fromEnd=x.keepScroll?m.scrollHeight-m.scrollTop:0;
     state={session:x.session,draft:null,events:x.events||[],older:x.older||0,workspace:x.workspace,project:x.project,model:state.model,effort:state.effort,scm:state.scm};renderAll();
     // Tải thêm phía trên: giữ nguyên chỗ đang đọc thay vì nhảy xuống đáy như lúc mở session.
     if(x.keepScroll)m.scrollTop=m.scrollHeight-fromEnd;else focusInput()}
@@ -779,7 +779,11 @@ function addAttachment(p,requestId){const name=String(p).split('/').pop();
   if(requestId&&!slot)return;
   if(slot){slot.path=p;slot.name=name}else pending.push({path:p,name});
   renderAttachments();saveState();$('input').focus()}
-$('messages').addEventListener('scroll',()=>noteScroll($('messages')));
+/** Trang cũ hơn: nút bấm, hoặc tự gọi khi cuộn tới gần đầu. Một lần mỗi trang — cờ nhả ở sessionSelected. */
+let olderPending=false;
+function loadOlder(){if(olderPending||!(state.older>0))return;olderPending=true;
+  const b=document.querySelector('#messages .older');if(b)b.disabled=true;vscode.postMessage({type:'loadOlder'})}
+$('messages').addEventListener('scroll',()=>{const m=$('messages');noteScroll(m);if(m.scrollTop<600)loadOlder()});
 $('messages').addEventListener('click',e=>{
   const b=e.target.closest('button.path');if(b){vscode.postMessage({type:'openFile',path:b.dataset.path});return}
   const a=e.target.closest('a[data-href]');if(a)vscode.postMessage({type:'openLink',href:a.dataset.href})});

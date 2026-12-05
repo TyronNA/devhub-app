@@ -90,7 +90,9 @@ impl AppState {
 }
 
 fn text(status: StatusCode, body: &str) -> Response { (status, [(header::CONTENT_TYPE, "text/plain; charset=utf-8")], body.to_string()).into_response() }
-fn asset(body: &'static str, ty: &'static str) -> Response { ([(header::CONTENT_TYPE, ty), (header::CACHE_CONTROL, "no-store")], body).into_response() }
+/// `?v=` khớp build hiện tại ⇒ cache hẳn: mỗi lần mở PWA khỏi tải lại ~180 KB JS/CSS. HTML vẫn no-store và
+/// mang `v` mới sau mỗi bản build, nên không bao giờ dính JS cũ. Sai/thiếu `v` thì no-store như trước.
+fn asset(body: &'static str, ty: &'static str, cache: bool) -> Response { ([(header::CONTENT_TYPE, ty), (header::CACHE_CONTROL, if cache { "private, max-age=31536000, immutable" } else { "no-store" })], body).into_response() }
 
 pub fn router(st: Arc<AppState>) -> Router {
     Router::new()
@@ -133,16 +135,16 @@ async fn index(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
         return ([(header::CONTENT_TYPE, "text/html; charset=utf-8".to_string()), (header::CACHE_CONTROL, "no-store".into()), (header::CONTENT_SECURITY_POLICY, csp), (header::REFERRER_POLICY, "no-referrer".into())], html).into_response();
     }
     let html = format!(concat!(
-        "<!doctype html><html><head><meta charset=\"UTF-8\"><title>Dev Hub</title><meta name=\"devhub-build\" content=\"{}\">",
+        "<!doctype html><html><head><meta charset=\"UTF-8\"><title>Dev Hub</title><meta name=\"devhub-build\" content=\"{b}\">",
         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content\">",
         "<meta name=\"referrer\" content=\"no-referrer\"><meta name=\"apple-mobile-web-app-capable\" content=\"yes\">",
         "<meta name=\"apple-mobile-web-app-status-bar-style\" content=\"default\">",
         "<meta name=\"theme-color\" content=\"#f6f6f6\" media=\"(prefers-color-scheme: light)\"><meta name=\"theme-color\" content=\"#181818\" media=\"(prefers-color-scheme: dark)\">",
         "<link rel=\"manifest\" href=\"/manifest.webmanifest\" crossorigin=\"use-credentials\">",
-        "<link rel=\"stylesheet\" href=\"/assets/chat.css\"><link rel=\"stylesheet\" href=\"/assets/mobile.css\"><link rel=\"stylesheet\" href=\"/assets/desktop.css\">",
-        "</head><body><div class=\"ios-top-edge\" aria-hidden=\"true\"></div>{}<div id=\"sheet\" hidden></div>",
+        "<link rel=\"stylesheet\" href=\"/assets/chat.css?v={b}\"><link rel=\"stylesheet\" href=\"/assets/mobile.css?v={b}\"><link rel=\"stylesheet\" href=\"/assets/desktop.css?v={b}\">",
+        "</head><body><div class=\"ios-top-edge\" aria-hidden=\"true\"></div>{body}<div id=\"sheet\" hidden></div>",
         // bridge PHẢI chạy trước: chat.js gọi acquireVsCodeApi() ngay dòng 1.
-        "<script src=\"/assets/bridge.js\"></script><script src=\"/assets/chat.js\"></script></body></html>"), build_id(), BODY);
+        "<script src=\"/assets/bridge.js?v={b}\"></script><script src=\"/assets/chat.js?v={b}\"></script></body></html>"), b = build_id(), body = BODY);
     ([(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-store"), (header::CONTENT_SECURITY_POLICY, CSP), (header::X_CONTENT_TYPE_OPTIONS, "nosniff"), (header::REFERRER_POLICY, "no-referrer")], html).into_response()
 }
 
@@ -178,11 +180,12 @@ async fn manifest(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
     ([(header::CONTENT_TYPE, "application/manifest+json")], json!({"name":"Dev Hub","short_name":"Dev Hub","start_url":"/","scope":"/","display":"standalone","orientation":"portrait","background_color":"#181818","theme_color":"#181818"}).to_string()).into_response()
 }
 
-async fn assets(State(st): State<Arc<AppState>>, h: HeaderMap, axum::extract::Path(name): axum::extract::Path<String>) -> Response {
+async fn assets(State(st): State<Arc<AppState>>, h: HeaderMap, axum::extract::Path(name): axum::extract::Path<String>, Query(q): Query<HashMap<String, String>>) -> Response {
     if !st.authed(&h) { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad or missing token."); }
+    let c = q.get("v").is_some_and(|v| v == build_id());
     match name.as_str() {
-        "chat.js" => asset(CHAT_JS, "application/javascript; charset=utf-8"), "bridge.js" => asset(BRIDGE_JS, "application/javascript; charset=utf-8"),
-        "chat.css" => asset(CHAT_CSS, "text/css; charset=utf-8"), "mobile.css" => asset(MOBILE_CSS, "text/css; charset=utf-8"), "desktop.css" => asset(DESKTOP_CSS, "text/css; charset=utf-8"),
+        "chat.js" => asset(CHAT_JS, "application/javascript; charset=utf-8", c), "bridge.js" => asset(BRIDGE_JS, "application/javascript; charset=utf-8", c),
+        "chat.css" => asset(CHAT_CSS, "text/css; charset=utf-8", c), "mobile.css" => asset(MOBILE_CSS, "text/css; charset=utf-8", c), "desktop.css" => asset(DESKTOP_CSS, "text/css; charset=utf-8", c),
         _ => text(StatusCode::NOT_FOUND, "no such asset"),
     }
 }
@@ -221,7 +224,15 @@ async fn sessions(State(st): State<Arc<AppState>>, h: HeaderMap, Query(q): Query
     if !st.authed(&h) { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad or missing token."); }
     let limit = q.get("limit").and_then(|x| x.parse::<usize>().ok()).unwrap_or(200).clamp(1, 5000);
     let per_project = q.get("perProject").and_then(|x| x.parse::<usize>().ok()).unwrap_or(0).min(500);
-    match ask(&st, |reply| Cmd::Sessions { limit, per_project, reply }).await { Some(v) => ([(header::CACHE_CONTROL, "no-store")], Json(v)).into_response(), None => text(StatusCode::SERVICE_UNAVAILABLE, "hub down") }
+    let slim = q.get("slim").is_some_and(|x| x == "1");
+    match ask(&st, |reply| Cmd::Sessions { limit, per_project, reply }).await {
+        Some(mut v) => {
+            // Danh sách/cây không đọc usage (~70% mỗi dòng): điện thoại qua Tailscale tải 200 dòng ≈ 210 KB → ~60 KB.
+            if slim { if let Some(a) = v["sessions"].as_array_mut() { for s in a { if let Some(o) = s.as_object_mut() { for k in ["usage", "model", "effort", "createdAt", "workspaceId"] { o.remove(k); } } } } }
+            ([(header::CACHE_CONTROL, "no-store")], Json(v)).into_response()
+        }
+        None => text(StatusCode::SERVICE_UNAVAILABLE, "hub down"),
+    }
 }
 async fn ports(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
     if !st.authed(&h) { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad or missing token."); }

@@ -100,7 +100,7 @@
       if(x.type==='scm')lastScm=x.status||null;
       if(x.type==='accountSwitched'){pickAccount('\u2713 '+(x.message||''));return;}
       // Message riêng của app (không có ở extension): chat.js không biết, bridge nuốt.
-      if(x.type==='sessionsChanged'){if(dOpen)fillDrawer();return;}
+      if(x.type==='sessionsChanged'){if(dOpen){clearTimeout(dDeb);dDeb=setTimeout(fillDrawer,800);}return;}
       if(x.type==='portsChanged'){pickPorts();return;}
       if(x.type==='portKilled'){portKilled(x);return;}
       if(x.type==='agentDone'){agentDone(x);return;}
@@ -284,8 +284,14 @@
     tools.appendChild(headBtn('+','New chat',function(){settle(false);POST({type:'newTab'});}));
     head.appendChild(tools); return head;
   }
-  /** Số dòng drawer xin server; "Show more" cộng thêm một trang. */
-  var dLimit=200;
+  /**
+   * Trang đầu nhỏ (DPAGE) cho nhanh qua Tailscale, cuộn gần đáy thì tự thêm một trang. `slim=1`: bỏ
+   * usage khỏi mỗi dòng (~70% payload). Bản lần trước nằm trong localStorage ⇒ mở app là drawer có
+   * ngay; bản mới về chỉ dựng lại DOM khi nó khác bản đang hiện.
+   */
+  var DPAGE=60,DFIND=500,DCACHE='devhub.mobile.history',dLimit=DPAGE,dText='',dBusy=false,dDeb=null,dSeq=0;
+  try{dText=localStorage.getItem(DCACHE)||'';}catch(e){}
+  function moreRows(){if(dBusy)return;dLimit+=100;fillDrawer();}
   /**
    * MỌI session, không lọc theo project: trên điện thoại ngăn kéo này là cách duy nhất nhảy
    * ngang giữa các repo (không có cây bên trái), mà lọc theo project thì đúng cái đó bị chặn.
@@ -294,41 +300,52 @@
   function fillDrawer(){
     if(!drawer)buildDrawer();
     if(docked)return fillTree();
-    return state(dLimit).then(function(s){
-      // Đang chạy gom lên đầu: đó là thứ cần nhảy tới nhất, và là chỗ duy nhất bấm Stop được từ xa.
-      var run=s.sessions.filter(function(x){return x.status==='running';}),rest=s.sessions.filter(function(x){return x.status!=='running';});
-      var items=sessionItems(run.concat(rest)),rows=[];
-      var list=document.createElement('div'); list.className='sheet-list';
-      if(!items.length){var e=document.createElement('div');e.className='sheet-empty';e.textContent='Nothing here yet.';list.appendChild(e);}
-      for(var i=0;i<items.length;i++)(function(it,x){
-        if(i===0&&run.length)list.appendChild(sectionHead('Running'));
-        if(i===run.length&&run.length)list.appendChild(sectionHead('Recent'));
-        var line=document.createElement('div'); line.className='sheet-line'; line.setAttribute('data-k',it.value);
-        var row=document.createElement('button'); row.className='sheet-row stacked'+(it.value===curSid?' on':'');
-        var main=document.createElement('span'); main.className='sheet-label'; main.textContent=(x.status==='running'?'\u25CF ':'')+it.label; row.appendChild(main);
-        var d=document.createElement('span'); d.className='sheet-desc'; d.textContent=it.description; row.appendChild(d);
-        row.onclick=function(){settle(false);openPicked(it);};
-        // Chuột phải trên desktop; trên điện thoại thì nút ⋯.
-        row.oncontextmenu=function(ev){ev.preventDefault();sessionActions(x);};
-        var more=document.createElement('button'); more.className='sheet-more'; more.textContent='\u22EF'; more.title='Actions';
-        more.onclick=function(){sessionActions(x);};
-        line.appendChild(row); line.appendChild(more);
-        rows.push({el:line,hay:(it.label+' '+(it.description||'')+' '+(it.hay||'')).toLowerCase()});
-        list.appendChild(line);
-      })(items[i],run.concat(rest)[i]);
-      if(s.total>dLimit){var m=document.createElement('button');m.className='sheet-row';m.textContent='Show more ('+(s.total-dLimit)+' older)\u2026';
-        m.onclick=function(){dLimit+=200;fillDrawer();};list.appendChild(m);}
-      // Cột ghim được dựng lại mỗi lần status đổi: giữ chữ đang lọc, chỗ đang cuộn và focus.
-      var oIn=dBox.querySelector('.sheet-input'),q=oIn?oIn.value:'',focus=oIn&&document.activeElement===oIn,oList=dBox.querySelector('.sheet-list'),top=oList?oList.scrollTop:0;
-      dBox.textContent='';
-      dBox.appendChild(drawerHead());
-      if(items.length>=FILTER_MIN)dBox.appendChild(filterBar(rows,list));
-      dBox.appendChild(list);
-      var nIn=dBox.querySelector('.sheet-input');
-      if(nIn&&q){nIn.value=q;nIn.oninput();}
-      if(nIn&&focus)nIn.focus();
-      list.scrollTop=top;
-    }).catch(function(){});
+    if(dText&&!dBox.firstChild){try{drawList(JSON.parse(dText));}catch(e){dText='';}}
+    // Trang thêm, sessionsChanged và nút 🕓 có thể chồng nhau: chỉ response của lần gọi mới nhất được vẽ.
+    var seq=++dSeq;dBusy=true;
+    return fetch('/api/sessions?slim=1&limit='+dLimit).then(function(r){if(!r.ok)throw r;return r.text();}).then(function(t){
+      if(seq!==dSeq)return;dBusy=false;if(t===dText&&dBox.firstChild)return;dText=t;
+      try{localStorage.setItem(DCACHE,t);}catch(e){}
+      drawList(JSON.parse(t));
+    }).catch(function(){if(seq===dSeq)dBusy=false;});
+  }
+  function drawList(s){
+    // Đang chạy gom lên đầu: đó là thứ cần nhảy tới nhất, và là chỗ duy nhất bấm Stop được từ xa.
+    var run=s.sessions.filter(function(x){return x.status==='running';}),rest=s.sessions.filter(function(x){return x.status!=='running';});
+    var items=sessionItems(run.concat(rest)),rows=[];
+    var list=document.createElement('div'); list.className='sheet-list';
+    if(!items.length){var e=document.createElement('div');e.className='sheet-empty';e.textContent='Nothing here yet.';list.appendChild(e);}
+    for(var i=0;i<items.length;i++)(function(it,x){
+      if(i===0&&run.length)list.appendChild(sectionHead('Running'));
+      if(i===run.length&&run.length)list.appendChild(sectionHead('Recent'));
+      var line=document.createElement('div'); line.className='sheet-line'; line.setAttribute('data-k',it.value);
+      var row=document.createElement('button'); row.className='sheet-row stacked'+(it.value===curSid?' on':'');
+      var main=document.createElement('span'); main.className='sheet-label'; main.textContent=(x.status==='running'?'\u25CF ':'')+it.label; row.appendChild(main);
+      var d=document.createElement('span'); d.className='sheet-desc'; d.textContent=it.description; row.appendChild(d);
+      row.onclick=function(){settle(false);openPicked(it);};
+      // Chuột phải trên desktop; trên điện thoại thì nút ⋯.
+      row.oncontextmenu=function(ev){ev.preventDefault();sessionActions(x);};
+      var more=document.createElement('button'); more.className='sheet-more'; more.textContent='\u22EF'; more.title='Actions';
+      more.onclick=function(){sessionActions(x);};
+      line.appendChild(row); line.appendChild(more);
+      rows.push({el:line,hay:(it.label+' '+(it.description||'')+' '+(it.hay||'')).toLowerCase()});
+      list.appendChild(line);
+    })(items[i],run.concat(rest)[i]);
+    if(s.total>dLimit){var m=document.createElement('button');m.className='sheet-row';m.textContent='Show more ('+(s.total-dLimit)+' older)\u2026';
+      m.onclick=moreRows;list.appendChild(m);
+      list.onscroll=function(){if(list.scrollTop+list.clientHeight>list.scrollHeight-400)moreRows();};}
+    // Cột ghim được dựng lại mỗi lần status đổi: giữ chữ đang lọc, chỗ đang cuộn và focus.
+    var oIn=dBox.querySelector('.sheet-input'),q=oIn?oIn.value:'',focus=oIn&&document.activeElement===oIn,oList=dBox.querySelector('.sheet-list'),top=oList?oList.scrollTop:0;
+    dBox.textContent='';
+    dBox.appendChild(drawerHead());
+    if(items.length>=FILTER_MIN)dBox.appendChild(filterBar(rows,list));
+    dBox.appendChild(list);
+    var nIn=dBox.querySelector('.sheet-input');
+    // Ô lọc chỉ lọc những dòng đã tải: gõ vào là nới hẳn lên DFIND để tìm được chat cũ.
+    if(nIn){var filt=nIn.oninput;nIn.oninput=function(){filt();if(nIn.value&&dLimit<DFIND&&s.total>dLimit){dLimit=DFIND;fillDrawer();}};}
+    if(nIn&&q){nIn.value=q;nIn.oninput();}
+    if(nIn&&focus)nIn.focus();
+    list.scrollTop=top;
   }
   function pickHistory(){
     if(docked){var i=dBox&&dBox.querySelector('.sheet-input');if(i)i.focus();return;}
@@ -433,7 +450,7 @@
   function loadPorts(){fetch('/api/ports').then(function(r){return r.json();}).then(function(d){tPorts=d.groups||[];renderTree();}).catch(function(){tPorts=[];renderTree();});}
   function loadAgents(){fetch('/api/agents').then(function(r){return r.json();}).then(function(d){tAgents=d.agents||[];renderTree();}).catch(function(){tAgents=[];renderTree();});}
   function fillTree(){
-    return fetch('/api/sessions?limit='+RECENT_N+'&perProject='+tPer).then(function(r){return r.json();}).then(function(d){tData=d;renderTree();
+    return fetch('/api/sessions?slim=1&limit='+RECENT_N+'&perProject='+tPer).then(function(r){return r.json();}).then(function(d){tData=d;renderTree();
       // Nhánh mở sẵn từ lần trước (localStorage) mà chưa có dữ liệu thì quét luôn, không thì trống.
       if(tIs('ports')&&!tPorts)loadPorts(); if(tIs('agents')&&!tAgents)loadAgents();}).catch(function(){});
   }
