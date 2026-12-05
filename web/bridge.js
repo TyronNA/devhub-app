@@ -105,6 +105,7 @@
       if(x.type==='portKilled'){portKilled(x);return;}
       if(x.type==='agentDone'){agentDone(x);return;}
       if(x.type==='vpnDone'){vpnDone(x);return;}
+      if(x.type==='commandDone'){commandDone(x);return;}
       if(x.type==='totpChanged'){pickTotp();return;}
       if(x.type==='cliUpdates'){cliDrifts=x.drifts||[];markMore();if(docked)renderTree();return;}
       if(x.type==='cliUpdated'){pickMore((x.ok?'\u2713 ':'\u2717 ')+x.provider+(x.ok?' updated':' update failed')+(x.output?' \u2014 '+x.output.split('\n').slice(-2).join(' '):''));return;}
@@ -274,6 +275,7 @@
     tools.appendChild(headBtn('\uD83D\uDCC1','Projects',function(){settle(false);manageProjects();}));
     tools.appendChild(headBtn('\uD83D\uDD0C','Ports',function(){settle(false);pickPorts();}));
     tools.appendChild(headBtn('\uD83E\uDD16','Agents',function(){settle(false);pickAgents();}));
+    tools.appendChild(headBtn('>_','Run a command',function(){settle(false);pickTerminal();}));
     var more=headBtn('\u2699','VPN, 2FA, updates',function(){settle(false);pickMore();});more.id='more-btn';tools.appendChild(more);markMore();
     tools.appendChild(headBtn('+','New chat',function(){settle(false);POST({type:'newTab'});}));
     head.appendChild(tools); return head;
@@ -506,6 +508,7 @@
       if(tIs('agents')&&tAgents)tAgents.forEach(function(a){
         list.appendChild(tRow(1,{leaf:true,icon:a.running?'\u25CF':'\u25CB',color:a.running?'#4ec9b0':'',label:a.name,badge:a.detail||'',onClick:function(){agentMenu(a);},onMenu:function(){agentMenu(a);}}));
       });
+      list.appendChild(tRow(0,{icon:'>_',label:'Run a command\u2026',cls:'tree-act',onClick:function(){pickTerminal();}}));
       list.appendChild(tRow(0,{icon:cliDrifts.length?'\u2699\u2191':'\u2699',label:'VPN, 2FA, updates\u2026',cls:'tree-act',onClick:function(){pickMore();}}));
       list.appendChild(tRow(0,{icon:'+',color:'#4ec9b0',label:'New chat\u2026',cls:'tree-act',onClick:function(){POST({type:'newTab'});}}));
     }
@@ -581,17 +584,19 @@
   var afterAdd=null;
   function sectionHead(t){var h=document.createElement('div');h.className='sheet-section';h.textContent=t;return h;}
   /** Ô nhập một dòng trong sheet: `prompt()` của WKWebView cần UIDelegate mà wry chưa chắc có. */
-  function openInput(title,value,placeholder,onSubmit){
+  function openInput(title,value,placeholder,onSubmit,multi){
     var s=document.getElementById('sheet'); if(!s)return;
     s.textContent=''; s.hidden=false; sheet=s;
     var box=document.createElement('div'); box.className='sheet-box';
     var head=document.createElement('div'); head.className='sheet-head'; head.appendChild(document.createTextNode(title));
     var x=document.createElement('button'); x.className='sheet-x'; x.textContent='\u2715'; x.onclick=closeSheet; head.appendChild(x); box.appendChild(head);
     var wrap=document.createElement('form'); wrap.className='sheet-filter';
-    var input=document.createElement('input'); input.type='text'; input.className='sheet-input'; input.value=value||''; input.placeholder=placeholder||'';
+    var input=document.createElement(multi?'textarea':'input'); if(!multi)input.type='text'; input.className=multi?'sheet-input sheet-area':'sheet-input'; input.value=value||''; input.placeholder=placeholder||'';
     input.setAttribute('autocapitalize','none'); input.setAttribute('autocorrect','off'); input.setAttribute('spellcheck','false');
     var ok=document.createElement('button'); ok.type='submit'; ok.className='sheet-ok'; ok.textContent='OK';
     wrap.onsubmit=function(ev){ev.preventDefault();var v=input.value;closeSheet();onSubmit(v);};
+    // textarea (input text nuốt xuống dòng khi dán script): Enter là xuống dòng, ⌘/Ctrl+Enter mới chạy.
+    if(multi)input.onkeydown=function(ev){if(ev.key==='Enter'&&(ev.metaKey||ev.ctrlKey)){ev.preventDefault();wrap.onsubmit(ev);}};
     wrap.appendChild(input); wrap.appendChild(ok); box.appendChild(wrap); s.appendChild(box);
     s.onclick=function(ev){if(ev.target===s)closeSheet();};
     setTimeout(function(){try{input.focus();input.select();}catch(e){}},30);
@@ -757,6 +762,29 @@
     var st=x.status||{};
     pickVpn((x.ok?'\u2713 ':'\u2717 ')+x.name+' '+x.verb+' \u2014 '+(st.detail||'')+(x.warning?'\n\u26A0 '+x.warning:'')+(!x.ok&&x.output?'\n'+x.output:''));
   }
+  /** Ô chạy lệnh một phát (không PTY): dán lệnh → chạy ở thư mục project đang mở (không có thì ~) → xem output.
+   *  Lệnh gần đây nằm ở localStorage của MÁY ĐANG XEM — điện thoại và desktop giữ danh sách riêng. */
+  var TERM_KEY='devhub.recentCommands';
+  function recentCommands(){try{return JSON.parse(localStorage.getItem(TERM_KEY)||'[]');}catch(e){return [];}}
+  function runCommand(cmd){
+    cmd=(cmd||'').trim(); if(!cmd)return;
+    var r=recentCommands().filter(function(c){return c!==cmd;}); r.unshift(cmd);
+    try{localStorage.setItem(TERM_KEY,JSON.stringify(r.slice(0,20)));}catch(e){}
+    POST({type:'runCommand',cmd:cmd});
+    pickTerminal('Running\u2026 (up to 5 min) \u2014 '+cmd.split('\n')[0]);
+  }
+  function pickTerminal(note){
+    var items=[{label:'+ New command\u2026',value:'new'}].concat(recentCommands().map(function(c){return {label:c,value:'run',cmd:c};}));
+    openSheet('Run a command',items,function(it){
+      if(it.value==='new'){openInput('Command','','paste here \u2014 \u2318Enter runs',runCommand,true);return;}
+      openSheet(it.cmd.split('\n')[0],[{label:'Run',value:'run'},{label:'Edit\u2026',value:'edit'},{label:'Copy',value:'copy'}],function(k){
+        if(k.value==='run')runCommand(it.cmd);else if(k.value==='edit')openInput('Command',it.cmd,'',runCommand,true);else copyText('Command',it.cmd);});
+    },false,note||'Runs in the open project\u2019s folder (else ~) with your login shell. No terminal input: prompts get EOF.');
+  }
+  function commandDone(x){
+    var mark=x.timedOut?'\u23F1 ':(x.ok?'\u2713 ':'\u2717 ');
+    showText({title:mark+x.cmd.split('\n')[0]+' \u00B7 '+x.cwd.split('/').pop(),path:x.cwd,text:(x.output||'(no output)')+(x.timedOut?'\n\u2014 killed after 5 min':'')},0);
+  }
   /** Mã tính ở host (secret không bao giờ xuống trình duyệt). Sheet tự mở lại khi mã sớm nhất hết hạn — nếu nó vẫn đang mở. */
   var totpTimer=null;
   function pickTotp(note){
@@ -804,7 +832,7 @@
     s.textContent=''; s.hidden=false; sheet=s;
     var box=document.createElement('div'); box.className='sheet-box text-view';
     var head=document.createElement('div'); head.className='sheet-head';
-    var t=document.createElement('span'); t.className='text-title'; t.textContent=d.path.split('/').pop()+(d.truncated?' · first 1 MB':''); t.title=d.path; head.appendChild(t);
+    var t=document.createElement('span'); t.className='text-title'; t.textContent=d.title||(d.path.split('/').pop()+(d.truncated?' · first 1 MB':'')); t.title=d.path; head.appendChild(t);
     var x=document.createElement('button'); x.className='sheet-x'; x.textContent='✕'; x.onclick=closeSheet; head.appendChild(x); box.appendChild(head);
     var pre=document.createElement('pre'); pre.className='text-body';
     var lines=d.text.split('\n'),n=Math.min(lines.length,TEXT_LINES),target=null;

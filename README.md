@@ -91,6 +91,7 @@ In daily use on macOS; the VS Code extension it replaces is retired on this mach
 - **Desktop window:** a pinned workspace → project → chat tree (☰ / ⌘B), a tab strip, Enter sends,
   ⇧Enter is a newline, ⌘⇧] / ⌘⇧[ jump between running chats.
 - **Tools:** ports, agents, git chip, VPN, 2FA codes, notifications, CLI update check.
+  `>_` runs a pasted command (one-shot, no PTY/stdin, 5 min cap) in the open project's root with the login shell.
 - **Phone:** the same page with a swipe drawer and a flat list, used daily as a Home Screen PWA on
   the owner's iPhone. Only the PWA composer gap (24px) was tuned on the device; the rest of the
   layout was checked in an emulated iPhone viewport.

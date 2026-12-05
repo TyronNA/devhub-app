@@ -141,6 +141,7 @@ button#send{width:38px;height:38px;border-radius:50%;font-size:20px}
   background:var(--vscode-input-background);border:1px solid var(--vscode-input-border);border-radius:9px;
   padding:9px 34px 9px 12px;outline:none;-webkit-appearance:none}
 .sheet-input:focus{border-color:var(--accent)}
+.sheet-area{min-height:7.5em;resize:vertical;font-family:var(--vscode-editor-font-family,ui-monospace,Menlo,monospace);font-size:13px;padding-right:12px}
 .sheet-clear{position:absolute;right:18px;background:none;border:none;font-size:15px;padding:6px 8px;
   color:var(--vscode-descriptionForeground)}
 .sheet-empty{padding:22px 16px;color:var(--vscode-descriptionForeground);text-align:center}
@@ -174,6 +175,7 @@ button#send{width:38px;height:38px;border-radius:50%;font-size:20px}
 .sheet-line{display:flex;align-items:stretch}
 .sheet-line[hidden]{display:none}
 .sheet-line .sheet-row{flex:1 1 auto;min-width:0}
-.sheet-more{flex:0 0 auto;background:none;border:none;color:var(--vscode-descriptionForeground);font-size:17px;padding:0 12px;border-bottom:1px solid var(--vscode-panel-border)}
+/* ⋯ là glyph mảnh: màu phụ + 17px thì trên nền tối gần như biến mất (owner báo trên iPhone) ⇒ màu chữ chính, to, đậm, vùng chạm ≥44px. */
+.sheet-more{flex:0 0 auto;min-width:48px;background:none;border:none;color:var(--vscode-foreground);font-size:24px;font-weight:700;line-height:1;padding:0 12px;border-bottom:1px solid var(--vscode-panel-border)}
 .sheet-section{padding:8px 16px 4px;font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--vscode-descriptionForeground)}
 .sheet-ok{margin-left:8px;font:inherit;font-weight:600;background:var(--accent);color:#fff;border:none;border-radius:8px;padding:8px 14px}

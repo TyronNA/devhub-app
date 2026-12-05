@@ -927,6 +927,22 @@ impl Hub {
                     let _ = tx.send(Cmd::CliDrifts(crate::cli::drifts(&dir, &exes, now_ms())));
                 });
             }
+            "runCommand" => {
+                let cmd = m["cmd"].as_str().unwrap_or("").trim().to_string();
+                if cmd.is_empty() { return Ok(()); }
+                let cwd = self.git_root_of(client).map(std::path::PathBuf::from).filter(|p| p.is_dir()).unwrap_or_else(crate::config::home);
+                let (tx, client) = (self.tx.clone(), client.to_string());
+                tokio::task::spawn_blocking(move || {
+                    // $SHELL thay vì /bin/sh: lệnh dán từ chỗ khác thường viết cho zsh. Không có stdin/tty ⇒ lệnh hỏi
+                    // mật khẩu/xác nhận nhận EOF ngay chứ không treo; hết 5 phút thì giết cả process group.
+                    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+                    let mut c = std::process::Command::new(shell); c.arg("-lc").arg(&cmd).current_dir(&cwd);
+                    let (out, ok, timed) = crate::agents::run(c, std::time::Duration::from_secs(300), true);
+                    let lines: Vec<&str> = out.lines().collect();
+                    let msg = json!({"type":"commandDone","cmd":cmd,"cwd":cwd.to_string_lossy(),"ok":ok,"timedOut":timed,"output":lines[lines.len().saturating_sub(3000)..].join("\n")});
+                    let _ = tx.send(Cmd::Post { client, msg });
+                });
+            }
             "agentAction" => {
                 let Some(spec) = m["name"].as_str().and_then(|n| self.cfg.agents.iter().find(|a| a.name == n)).cloned() else { return Err("Unknown agent.".into()) };
                 let verbs: &[&str] = match m["verb"].as_str() { Some("start") => &["start"], Some("stop") => &["stop"], Some("restart") => &["stop", "start"], Some("logs") => &["logs"], _ => return Ok(()) };

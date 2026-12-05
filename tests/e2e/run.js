@@ -37,6 +37,9 @@ function take(){msgs.length=0;}
   await post({type:'ready'});const dp=await waitFor(x=>x.type==='draftSelected');ok(dp.draft.project.id==='p1'&&dp.draft.provider==='claude','ready không có session → draft của defaultProject');take();
   ok((await fetch(base+'/api/msg?c=nope',{method:'POST',headers:H,body:'{}'})).status===409,'client lạ → 409');
   await post({type:'openProject',projectId:'p1'});await waitFor(x=>x.type==='draftSelected');ok(true,'openProject → draftSelected');
+  take();await post({type:'runCommand',cmd:'pwd -P; echo err-line >&2\nexit 3'});const rc=await waitFor(x=>x.type==='commandDone');
+  ok(rc.cwd===proj&&rc.output.includes(fs.realpathSync(proj))&&rc.output.includes('err-line')&&rc.ok===false&&!rc.timedOut,'runCommand: chạy ở root project, gộp stderr, exit≠0 → ok false');
+  take();await post({type:'runCommand',cmd:'read x; echo got:$x'});const rc2=await waitFor(x=>x.type==="commandDone");ok(rc2.output.trim()==='got:','runCommand: không có stdin → read nhận EOF, không treo');
   await post({type:'sendPrompt',text:'hello'});
   const sel=await waitFor(x=>x.type==='sessionSelected');const sid=sel.session.nativeSessionId;ok(sel.session.status==='running','lượt đầu: session running');
   await waitFor(x=>x.type==='event'&&x.event.type==='turn_done');
