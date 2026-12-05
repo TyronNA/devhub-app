@@ -32,6 +32,13 @@ pub fn run(url: String, origin: String, on_focus: impl Fn(bool) + 'static, runni
     let proxy = event_loop.create_proxy();
     crate::notify::init(Box::new(move |k| { let _ = proxy.send_event(Ui::Open(k)); }));
     let p = event_loop.create_proxy(); set_show(Box::new(move || { let _ = p.send_event(Ui::Show); }));
+    // SIGTERM (scripts/restart-app.sh sau release) ⇒ cùng đường với "vẫn thoát": ghi store, đóng CLI. Không bắt thì
+    // mặc định là chết ngang; còn ⌘Q giả bằng AppleScript thì kẹt ở hộp thoại hỏi vì chat gọi restart đang chạy.
+    #[cfg(unix)]
+    { let p = event_loop.create_proxy(); std::thread::spawn(move || {
+        let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
+        rt.block_on(async { if let Ok(mut s) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) { s.recv().await; let _ = p.send_event(Ui::QuitNow); } });
+    }); }
     // WKWebView không tự có phím Cmd+C/V/Z/A: phải có menu Edit với item định sẵn.
     #[cfg(target_os = "macos")]
     let _menu = {
