@@ -84,6 +84,19 @@ function take(){msgs.length=0;}
   rr=await fetch(vu,{headers:{...H,range:'bytes=100-'}});const rb=Buffer.from(await rr.arrayBuffer());
   ok(rr.headers.get('content-range')===`bytes 100-${100+4*1024*1024-1}/${vbytes.length}`&&rb.equals(vbytes.subarray(100,100+4*1024*1024)),'Range mở → trả tối đa 4 MB, đúng dữ liệu');
   rr=await fetch(vu,{headers:{...H,range:'bytes=-10'}});ok(Buffer.from(await rr.arrayBuffer()).equals(vbytes.subarray(-10)),'Range hậu tố -10');
+  // ---------- xem file chữ (điện thoại) ----------
+  {const b64=x=>Buffer.from(x).toString('base64url');const tx=x=>fetch(base+'/api/text?p='+b64(x),{headers:H});
+   fs.writeFileSync(path.join(proj,'a.rs'),'fn main() {}\nline2\n');fs.writeFileSync(path.join(proj,'.env'),'SECRET=1');fs.writeFileSync(path.join(proj,'bin.dat'),Buffer.from([1,0,2]));
+   fs.writeFileSync(path.join(tmp,'outside.txt'),'nope');fs.symlinkSync(path.join(tmp,'outside.txt'),path.join(proj,'link.txt'));
+   const ta=await tx(path.join(proj,'a.rs'));const tj=ta.status===200?await ta.json():{};
+   ok(tj.text==='fn main() {}\nline2\n'&&tj.truncated===false,'/api/text: file trong project → nội dung');
+   ok((await tx(path.join(tmp,'outside.txt'))).status===403,'/api/text: ngoài project → 403');
+   ok((await tx(path.join(proj,'link.txt'))).status===403,'/api/text: symlink trỏ ra ngoài → 403');
+   ok((await tx(path.join(proj,'.env'))).status===403,'/api/text: .env → 403');
+   ok((await tx(path.join(proj,'bin.dat'))).status===415,'/api/text: file nhị phân → 415');
+   ok((await tx(proj+'/../'+path.basename(tmp)+'/outside.txt')).status===403,'/api/text: có .. → 403');
+   ok((await fetch(base+'/api/text?p='+b64(path.join(proj,'a.rs')))).status===401,'/api/text: không cookie → 401');
+   for(const f of ['a.rs','.env','bin.dat','link.txt'])fs.rmSync(path.join(proj,f));}
   // Mở lại từ client thứ hai: buffer phải trả đủ lịch sử
   const r2=await fetch(base+'/api/stream',{headers:H});const rd2=r2.body.getReader();let b2='';const m2=[];
   const pump2=(async()=>{try{while(true){const {value,done}=await rd2.read();if(done)break;b2+=Buffer.from(value).toString();let i;while((i=b2.indexOf('\n\n'))>=0){const fr=b2.slice(0,i);b2=b2.slice(i+2);const d=fr.split('\n').filter(l=>l.startsWith('data:')).map(l=>l.slice(5).replace(/^ /,'')).join('\n');if(d)m2.push(JSON.parse(d));}}}catch{}})();
@@ -210,11 +223,35 @@ function take(){msgs.length=0;}
   ok((await fetch(base+'/api/sessions',{headers:H})).status===401&&(await fetch(base+'/api/sessions',{headers:{cookie:nc}})).status===200,'cookie cũ → 401, cookie mới dùng được');
   ok(closed,'SSE của client khác bị cắt');
   ok(fs.readFileSync(path.join(data,'devhub','mobile-token'),'utf8')===nc.split('=')[1]&&(fs.statSync(path.join(data,'devhub','mobile-token')).mode&0o777)===0o600,'token mới ghi xuống file 0600 (sống qua restart)');
+  // ---------- hàng chờ sống qua restart ----------
+  const H2={cookie:nc};const post2=m=>fetch(base+'/api/msg?c='+c,{method:'POST',headers:H2,body:JSON.stringify({...m,__id:'t'+(++seq)})});
+  await post2({type:'openSession',provider:'claude',id:sid});await waitFor(x=>x.type==='sessionSelected'&&x.session.nativeSessionId===sid);
+  take();await post2({type:'sendPrompt',text:'slow before restart'});await waitFor(x=>x.type==='sessionUpdated'&&x.session.status==='running');
+  await post2({type:'sendPrompt',text:'left in queue'});await waitFor(x=>x.type==='queue'&&x.items.length===1);
+  await new Promise(r=>setTimeout(r,1500));
+  ok(/left in queue/.test(fs.readFileSync(path.join(data,'devhub','queues.json'),'utf8')),'tin trong hàng chờ ghi xuống queues.json');
 }catch(e){ok(false,'lỗi: '+(e.stack||e));console.log('  error gần nhất:',JSON.stringify(msgs.filter(x=>x.type==='error'||x.event?.type==='error').slice(-3)));}
   srv.kill('SIGINT');await new Promise(r=>srv.on('exit',r));
   const saved=JSON.parse(fs.readFileSync(path.join(data,'devhub','sessions.json'),'utf8'));
   const sc=saved.sessions.filter(s=>s.provider==='claude');ok(sc.length===1&&sc[0].model==='sonnet','tắt app → sessions.json đã ghi (model sonnet)');
   const live=require('child_process').execSync('ps -axo pid=,command=').toString().split('\n').filter(l=>(l.includes(fake)||l.includes(fakeCodex))&&!l.includes('ps -axo'));
   ok(live.length===0,'không còn process CLI giả nào sau khi tắt ('+live.length+')');
+  // Mở lại app: tin chưa gửi hiện thành cảnh báo khi mở session, không tự chạy.
+  try{
+    const srv2=spawn(bin,['--headless','--port','0'],{env:{...process.env,DEVHUB_DATA_DIR:data,CLAUDE_CONFIG_DIR:path.join(tmp,'claude'),FAKE_LOG:log,FAKE_CODEX_LOG:clog}});
+    const base2=await new Promise(r=>{let done=false;srv2.stderr.on('data',d=>{const m=/http:\/\/127\.0\.0\.1:(\d+)/.exec(String(d));if(m&&!done){done=true;r('http://127.0.0.1:'+m[1]);}});});
+    const lg=await fetch(base2+'/api/login',{method:'POST',body:JSON.stringify({code:'1234'})});const H3={cookie:lg.headers.get('set-cookie').split(';')[0]};
+    const r5=await fetch(base2+'/api/stream',{headers:H3});const rd5=r5.body.getReader();let b5='';const m5=[];
+    (async()=>{try{while(true){const {value,done}=await rd5.read();if(done)break;b5+=Buffer.from(value).toString();let i;while((i=b5.indexOf('\n\n'))>=0){const fr=b5.slice(0,i);b5=b5.slice(i+2);const d=fr.split('\n').filter(l=>l.startsWith('data:')).map(l=>l.slice(5).replace(/^ /,'')).join('\n');if(d)m5.push(JSON.parse(d));}}}catch{}})();
+    await new Promise(r=>setTimeout(r,300));const c5=m5.find(x=>x.type==='hello').clientId;const spawnsBefore=fs.readFileSync(log,'utf8').trim().split('\n').length;
+    await fetch(base2+'/api/msg?c='+c5,{method:'POST',headers:H3,body:JSON.stringify({type:'openSession',provider:'claude',id:sc[0].nativeSessionId})});
+    for(let t=0;t<30&&!m5.some(x=>x.type==='event'&&x.event.type==='warning');t++)await new Promise(r=>setTimeout(r,100));
+    const w=m5.find(x=>x.type==='event'&&x.event.type==='warning');
+    ok(w&&/never sent/.test(w.event.message)&&/left in queue/.test(w.event.message),'mở lại app: tin chưa gửi hiện thành cảnh báo');
+    await new Promise(r=>setTimeout(r,1500));
+    ok(fs.readFileSync(log,'utf8').trim().split('\n').length===spawnsBefore&&!m5.some(x=>x.type==='queue'&&x.items.length),'không tự xếp lại / tự chạy');
+    ok(!fs.existsSync(path.join(data,'devhub','queues.json'))||!/left in queue/.test(fs.readFileSync(path.join(data,'devhub','queues.json'),'utf8')),'báo xong thì xoá khỏi queues.json');
+    rd5.cancel().catch(()=>{});srv2.kill('SIGINT');await new Promise(r=>srv2.on('exit',r));
+  }catch(e){ok(false,'restart: '+(e.stack||e));}
   console.log(fails?`FAIL ${fails}`:'ALL OK');fs.rmSync(tmp,{recursive:true,force:true});process.exit(fails?1:0);
 })();

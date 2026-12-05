@@ -23,7 +23,7 @@ cargo build --release
 ./target/release/devhub            # window
 ./target/release/devhub --headless # server only (phone / remote)
 
-scripts/bundle-macos.sh            # dist/Dev Hub.app + zip (ad-hoc signed)
+scripts/bundle-macos.sh            # dist/Dev Hub.app + zip, signed (see below)
 INSTALL=1 scripts/bundle-macos.sh  # …and copy into ~/Applications
 UNIVERSAL=1 scripts/bundle-macos.sh  # arm64 + x86_64 (needs the x86_64 rustup target)
 scripts/launch-agent.sh install    # LaunchAgent: start at login, relaunch after a crash
@@ -35,6 +35,10 @@ every exit path writes the store and stops the CLIs. A clean ⌘Q exits 0 and la
 alone; a crash or a panic in the hub (exit 70) is relaunched. Opening a second copy while one is
 up only brings the first window forward (loopback `POST /api/show`) and exits. Launched from
 Finder or launchd, stderr goes to `devhub/devhub.log` (rotated at 5 MB, panics included).
+
+The bundle is signed with `SIGN_ID` or the SHA-1 in `~/.config/devhub/sign-identity` when the keychain
+holds that identity (an Apple Development certificate is enough), else ad-hoc. A certificate keeps the
+designated requirement fixed, so macOS remembers folder access across rebuilds; ad-hoc asks again.
 
 The release profile is LTO + one codegen unit + stripped: 3.7 MB binary, 1.8 MB zipped app.
 The icon is drawn by `scripts/make-icon.py` (Pillow) and committed as `assets/AppIcon.icns`, so
@@ -81,15 +85,20 @@ scripts/         bundle-macos.sh, launch-agent.sh, make-icon.py; soak*.js = host
 
 In daily use on macOS; the VS Code extension it replaces is retired on this machine.
 
-- **Chats:** Claude and Codex (both accounts), queueing, permissions, images, compaction.
+- **Chats:** Claude and Codex (both accounts), queueing, permissions, images, compaction. Queued
+  prompts are written to `devhub/queues.json`; after a restart or crash they come back as a warning
+  in their chat when it is opened — shown, never re-sent.
 - **Desktop window:** a pinned workspace → project → chat tree (☰ / ⌘B), a tab strip, Enter sends,
   ⇧Enter is a newline, ⌘⇧] / ⌘⇧[ jump between running chats.
 - **Tools:** ports, agents, git chip, VPN, 2FA codes, notifications, CLI update check.
 - **Phone:** the same page with a swipe drawer and a flat list, used daily as a Home Screen PWA on
   the owner's iPhone. Only the PWA composer gap (24px) was tuned on the device; the rest of the
   layout was checked in an emulated iPhone viewport.
-- **Not built:** Planner (dropped), a file viewer (clicking a non-media path only says so), Linux
-  packaging, a stable signature (ad-hoc signing makes macOS ask for folder access again after a rebuild).
+- **Files:** clicking a path opens it in its default app on the desktop. On the phone, images and
+  video play inline and text files open in a read-only sheet (`/api/text`: files inside a registered
+  project only, keys/`.env` refused, first 1 MB, `path:line` jumps to the line).
+- **Not built:** Planner and its `kind:"http"` task agents (dropped; they still start/stop/status),
+  Linux packaging.
 
 Codex config lives under `codex` / `codexBiz` in `config.json`, imported once from the
 extension's `devHub.codex.*` settings.

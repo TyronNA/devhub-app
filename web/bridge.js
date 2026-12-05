@@ -787,9 +787,32 @@
       if(next!==curSid)openPicked({value:next});
     });
   }
+  function b64path(p){return encodeURIComponent(btoa(unescape(encodeURIComponent(p))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,''));}
+  /** Cửa sổ desktop bắt `window.open('/api/file?p=')` và mở bằng app mặc định (window.rs). Điện thoại không có
+   *  app nào để mở ⇒ sheet chỉ đọc từ `/api/text` (chỉ file trong project). `x.rs:12[:3]` ⇒ nhảy tới dòng 12. */
   function openPath(p){
-    if(!IMG.test(p)){inbound({type:'error',message:'Opening files is a desktop thing — this is '+p});return;}
-    window.open('/api/file?p='+encodeURIComponent(btoa(unescape(encodeURIComponent(p))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')),'_blank');
+    var m=/^(.*?):(\d+)(?::\d+)?$/.exec(p),file=m?m[1]:p,line=m?+m[2]:0;
+    if(IMG.test(file)||(window.ipc&&window.ipc.postMessage)){window.open('/api/file?p='+b64path(file),'_blank');return;}
+    fetch('/api/text?p='+b64path(file)).then(function(r){return r.ok?r.json():r.text().then(function(t){throw new Error(t||('HTTP '+r.status));});})
+      .then(function(d){showText(d,line);},function(e){inbound({type:'error',message:'Cannot show '+file+': '+e.message});});
+  }
+  /** Mỗi dòng một khối có số dòng (CSS ::before): nhảy tới `:N` không phải đoán chiều cao dòng. Quá TEXT_LINES
+   *  dòng thì phần sau là một khối chữ trần — 30k node trên iPhone cũ là khựng thấy rõ. */
+  var TEXT_LINES=20000;
+  function showText(d,line){
+    var s=document.getElementById('sheet'); if(!s)return;
+    s.textContent=''; s.hidden=false; sheet=s;
+    var box=document.createElement('div'); box.className='sheet-box text-view';
+    var head=document.createElement('div'); head.className='sheet-head';
+    var t=document.createElement('span'); t.className='text-title'; t.textContent=d.path.split('/').pop()+(d.truncated?' · first 1 MB':''); t.title=d.path; head.appendChild(t);
+    var x=document.createElement('button'); x.className='sheet-x'; x.textContent='✕'; x.onclick=closeSheet; head.appendChild(x); box.appendChild(head);
+    var pre=document.createElement('pre'); pre.className='text-body';
+    var lines=d.text.split('\n'),n=Math.min(lines.length,TEXT_LINES),target=null;
+    for(var i=0;i<n;i++){var ln=document.createElement('span');ln.className=i+1===line?'text-line hit':'text-line';ln.setAttribute('data-n',String(i+1));ln.textContent=lines[i];pre.appendChild(ln);if(i+1===line)target=ln;}
+    if(lines.length>n)pre.appendChild(document.createTextNode(lines.slice(n).join('\n')));
+    box.appendChild(pre); s.appendChild(box);
+    s.onclick=function(ev){if(ev.target===s)closeSheet();};
+    if(target)setTimeout(function(){pre.scrollTop=Math.max(0,target.offsetTop-pre.clientHeight/3);},0);
   }
 
   // Message do bridge tự xử; phần còn lại đi thẳng ra server.

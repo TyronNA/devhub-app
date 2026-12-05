@@ -102,6 +102,7 @@ pub fn router(st: Arc<AppState>) -> Router {
         .route("/assets/{name}", get(assets))
         .route("/api/stream", get(stream_route))
         .route("/api/file", get(file))
+        .route("/api/text", get(text_file))
         .route("/api/sessions", get(sessions))
         .route("/api/ports", get(ports))
         .route("/api/agents", get(agents))
@@ -327,6 +328,32 @@ async fn file(State(st): State<Arc<AppState>>, h: HeaderMap, Query(q): Query<Has
     }));
     Response::builder().header(header::CONTENT_TYPE, ty).header(header::ACCEPT_RANGES, "bytes").header(header::CACHE_CONTROL, cache).header(header::CONTENT_LENGTH, size).body(body).unwrap()
 }
+
+/// Xem file chữ từ điện thoại (bấm đường dẫn trong chat). Gốc KHÔNG phải `~` như media — không chốt đuôi
+/// thì `~/.ssh/id_rsa` cũng là "file chữ". Chỉ file trong project đã đăng ký (sau realpath: symlink trỏ ra
+/// ngoài chết ở đây), trừ tên kiểu khoá/secret; chỉ đọc, cắt ở TEXT_MAX.
+async fn text_file(State(st): State<Arc<AppState>>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
+    if !st.authed(&h) { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad or missing token."); }
+    let Some(raw) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(q.get("p").map(|s| s.trim_end_matches('=')).unwrap_or("")).ok().and_then(|b| String::from_utf8(b).ok()) else { return text(StatusCode::BAD_REQUEST, "bad path") };
+    if !raw.starts_with('/') || raw.split('/').any(|c| c == "..") { return text(StatusCode::FORBIDDEN, "absolute paths only"); }
+    let Some(v) = ask(&st, |reply| Cmd::Sessions { limit: 1, per_project: 0, reply }).await else { return text(StatusCode::SERVICE_UNAVAILABLE, "hub down") };
+    let roots: Vec<PathBuf> = v["projects"].as_array().map(|a| a.iter().filter_map(|p| p["rootPath"].as_str()).filter_map(|r| std::fs::canonicalize(r).ok()).collect()).unwrap_or_default();
+    let Ok(real) = std::fs::canonicalize(&raw) else { return text(StatusCode::NOT_FOUND, "gone") };
+    if !roots.iter().any(|r| real.starts_with(r)) { return text(StatusCode::FORBIDDEN, "Only files inside a Dev Hub project can be viewed."); }
+    let name = real.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let secret = name.starts_with(".env") || name.starts_with("id_rsa") || name.starts_with("id_ed25519") || name == ".netrc" || name == "credentials.json"
+        || [".pem", ".key", ".p12", ".pfx", ".keystore", ".jks"].iter().any(|e| name.ends_with(e));
+    if secret { return text(StatusCode::FORBIDDEN, "That looks like a key or secret — not shown."); }
+    let res = tokio::task::spawn_blocking(move || -> std::io::Result<Option<(Vec<u8>, u64)>> {
+        use std::io::Read;
+        let f = std::fs::File::open(&real)?; let m = f.metadata()?; if !m.is_file() { return Ok(None); }
+        let mut buf = Vec::new(); f.take(TEXT_MAX as u64).read_to_end(&mut buf)?; Ok(Some((buf, m.len())))
+    }).await;
+    let (buf, size) = match res { Ok(Ok(Some(x))) => x, Ok(Ok(None)) => return text(StatusCode::NOT_FOUND, "not a file"), _ => return text(StatusCode::NOT_FOUND, "gone") };
+    if buf[..buf.len().min(8192)].contains(&0) { return text(StatusCode::UNSUPPORTED_MEDIA_TYPE, "Binary file — not shown."); }
+    ([(header::CACHE_CONTROL, "no-store")], Json(json!({"path":raw,"text":String::from_utf8_lossy(&buf),"size":size,"truncated":size as usize > buf.len()}))).into_response()
+}
+const TEXT_MAX: usize = 1 << 20;
 
 /// Trần một lần trả Range mở (`bytes=N-`).
 const RANGE_CHUNK: usize = 4 * 1024 * 1024;

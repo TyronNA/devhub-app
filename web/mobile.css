@@ -144,6 +144,15 @@ button#send{width:38px;height:38px;border-radius:50%;font-size:20px}
 .sheet-clear{position:absolute;right:18px;background:none;border:none;font-size:15px;padding:6px 8px;
   color:var(--vscode-descriptionForeground)}
 .sheet-empty{padding:22px 16px;color:var(--vscode-descriptionForeground);text-align:center}
+/* Xem file chữ: cao gần hết màn hình, cuộn cả hai chiều trong <pre>; `position` để offsetTop của dòng tính theo <pre>. */
+.sheet-box.text-view{height:88vh;max-height:88vh}
+.text-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.text-body{flex:1;min-height:0;margin:0;overflow:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;position:relative;
+  padding:8px 12px 16px 0;font:12px/1.5 var(--vscode-editor-font-family,ui-monospace,Menlo,monospace);white-space:pre;tab-size:4}
+.text-line{display:block;min-height:1.5em}
+.text-line::before{content:attr(data-n);display:inline-block;width:3.4em;margin-right:10px;text-align:right;
+  color:var(--vscode-descriptionForeground);opacity:.6;-webkit-user-select:none;user-select:none}
+.text-line.hit{background:var(--accent-soft)}
 
 /* Ngăn kéo lịch sử: chỉ có ở bản mobile. Scrim là phần tử riêng chứ không phải nền của
    #drawer — kéo tay mờ dần theo ngón qua `--d-op`, mà đặt opacity lên #drawer thì mờ luôn

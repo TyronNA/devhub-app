@@ -64,7 +64,7 @@ struct Client {
     session: Option<Session>, draft: Option<Draft>, workspace: Option<Workspace>, project: Option<Project>,
     model: Option<String>, effort: Option<String>, shown: Option<(String, usize)>,
 }
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Queued { text: String, images: Vec<String> }
 struct Perm { provider: String, sid: String, input: Value, req: Value }
 /// Một process codex (exec một lượt, hoặc app-server lúc nén). `sid` đổi khi rekey.
@@ -137,6 +137,9 @@ pub struct Hub {
     cancelled: HashSet<String>,
     retired: HashSet<String>,
     queues: HashMap<String, Vec<Queued>>,
+    /// Hàng chờ còn lại từ lần chạy trước (đọc từ queues.json), chờ được báo khi session mở lại.
+    stale_queues: HashMap<String, Vec<Queued>>,
+    queues_saved: String,
     seen: VecDeque<String>,
     known_slash: Vec<String>,
     scan: Arc<history::ScanCache>,
@@ -189,10 +192,11 @@ pub fn start(cfg: Config, data: PathBuf) -> UnboundedSender<Cmd> {
     let stale: Vec<Session> = store.all().iter().filter(|s| s.status == "running").cloned().collect();
     for mut s in stale { s.status = "imported".into(); store.upsert(s); }
     let known_slash = std::fs::read(data.join("devhub").join("slash.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let stale_queues: HashMap<String, Vec<Queued>> = std::fs::read(data.join("devhub").join("queues.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let pins = std::fs::read(data.join("devhub").join("ports.json")).ok().and_then(|b| serde_json::from_slice::<Vec<u16>>(&b).ok()).unwrap_or_default().into_iter().collect();
     let totp = crate::totp::load(&data.join("devhub"));
     let hub = Hub { cfg, data, store, clients: HashMap::new(), buffers: Buffers::default(), loading: HashMap::new(), perms: HashMap::new(), procs: HashMap::new(),
-        active: HashSet::new(), out_of_turn: HashSet::new(), saw_error: HashSet::new(), cancelled: HashSet::new(), retired: HashSet::new(), queues: HashMap::new(),
+        active: HashSet::new(), out_of_turn: HashSet::new(), saw_error: HashSet::new(), cancelled: HashSet::new(), retired: HashSet::new(), queues: HashMap::new(), stale_queues, queues_saved: String::new(),
         seen: VecDeque::new(), known_slash, scan: Arc::new(history::ScanCache::default()), tx: tx.clone(), proc_tx, codex_tx, cturns: HashMap::new(), next_turn: 1,
         compacting: HashSet::new(), cscan: Arc::new(chistory::ScanCache::default()), aliases: HashMap::new(),
         pins, git: HashMap::new(), focused: None, totp, cli_drifts: vec![], ticks: 0, scanning: false };
@@ -279,6 +283,7 @@ impl Hub {
                 Cmd::Tick => self.tick(),
                 Cmd::Shutdown { reply } => {
                     for id in self.perms.keys().cloned().collect::<Vec<_>>() { self.settle(&id, false, None, false, None); }
+                    self.save_queues();
                     for p in self.procs.values() { p.close(); }
                     for t in self.cturns.values() { if let Some(pid) = t.pid { tokio::spawn(crate::claude::process::kill_tree(pid)); } }
                     self.store.flush_all();
@@ -433,6 +438,26 @@ impl Hub {
         if let Err(e) = self.resume_turn(&s, &next.text, &next.images, s.model.clone(), s.effort.clone()) {
             self.queues.entry(key.into()).or_default().insert(0, next); self.post_queue_for(key);
             for v in self.viewers(provider, sid) { self.post(&v, json!({"type":"error","message":e})); }
+        }
+    }
+
+    /// Hàng chờ chỉ ở RAM: restart/crash là mất chữ đã gõ. Ghi ra queues.json khi đổi (gọi mỗi tick, so chuỗi);
+    /// bản lần trước chưa báo vẫn được giữ trong file tới khi session đó được mở.
+    fn save_queues(&mut self) {
+        let mut all: std::collections::BTreeMap<&str, Vec<&Queued>> = Default::default();
+        for (k, q) in self.stale_queues.iter().chain(self.queues.iter().filter(|(k, _)| !k.starts_with("draft:"))) { if !q.is_empty() { all.entry(k.as_str()).or_default().extend(q.iter()); } }
+        let body = serde_json::to_string(&all).unwrap_or_default();
+        if body == self.queues_saved { return; }
+        let f = self.data.join("devhub").join("queues.json");
+        let r = if all.is_empty() { std::fs::remove_file(&f).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }) } else { crate::store::write_atomic(&f, body.as_bytes()) };
+        match r { Ok(()) => self.queues_saved = body, Err(e) => eprintln!("devhub: ghi queues.json lỗi: {e}") }
+    }
+    /// Như extension: in lại thành cảnh báo, KHÔNG tự xếp lại — hàng chờ của lần chạy cũ tự bắn là lượt không ai yêu cầu.
+    fn report_stale_queue(&mut self, s: &Session) {
+        let Some(q) = self.stale_queues.remove(&s.key()) else { return };
+        for x in q {
+            let imgs = if x.images.is_empty() { String::new() } else { format!(" (+{} image{})", x.images.len(), if x.images.len() == 1 { "" } else { "s" }) };
+            self.emit(&s.provider, &s.native_session_id, json!({"type":"warning","message":format!("Queued before Dev Hub restarted and never sent{imgs}:\n{}", x.text),"timestamp":num(now_ms())}));
         }
     }
 
@@ -679,6 +704,7 @@ impl Hub {
         self.post(client, msg);
         self.post_options(client); self.post_queue(client);
         self.post_scm(client);
+        self.report_stale_queue(&s);
         self.replay_perms(client);
     }
     // ---------- chip git ----------
@@ -1084,6 +1110,7 @@ impl Hub {
     fn tick(&mut self) {
         self.ticks += 1;
         self.store.flush();
+        self.save_queues();
         if self.ticks % 5 == 0 { self.poll_git(); }
         // Ảnh dán vào chat: dọn file quá 30 ngày (6 giờ/lần) — không thì thư mục chỉ có lớn lên.
         if self.ticks % 21600 == 30 { let dir = attachment_dir(&self.data); tokio::task::spawn_blocking(move || prune_attachments(&dir, ATTACHMENT_TTL_SECS)); }
