@@ -72,6 +72,7 @@ src/git.rs       git chip: dirty files vs HEAD, ahead/behind upstream
 src/ports.rs     listening TCP ports grouped by project (lsof)
 src/agents.rs    long-running bots: make status/start/stop/logs + threads from the bot's SQLite
 src/vpn.rs       VPN up/down with an OTP spliced into the configured command
+src/imgsize.rs   image width/height from the file header, so the web can reserve space before a lazy load
 src/totp.rs      2FA codes (RFC 6238); secrets in devhub/totp.json, 0600, never sent to a client
 src/cli.rs       claude/codex version drift vs the npm registry (the app's only Internet call)
 web/             chat.js / chat.css forked from the extension (desktop keys, memory fixes); bridge.js fakes the

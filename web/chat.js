@@ -365,11 +365,26 @@ function mediaPath(href){let p=String(href||'').trim();
 /** Ảnh đính kèm cũ bị dọn khỏi đĩa: một dòng chữ nói rõ còn hơn icon ảnh vỡ. */
 function mediaGone(node,label){const g=el('span','media-gone','\u2715 image no longer on disk \u00B7 '+label);g.title=label;if(node.parentNode)node.parentNode.replaceChild(g,node)}
 function mediaFallback(node,p){const b=el('button','path','\u25B6 '+p);b.dataset.path=p;if(node.parentNode)node.parentNode.replaceChild(b,node)}
+/**
+ * Ảnh chưa tải cao 0px: cuộn lên tới đâu nó phình ra tới đó và đẩy chữ đang đọc xuống (WebKit không
+ * có scroll anchoring), còn mở session thì ảnh gần đáy tải sau cú cuộn xuống đáy. Host gửi kích thước
+ * đọc từ header ⇒ giữ chỗ đúng tỉ lệ ngay từ đầu. KHÔNG dùng `auto <ratio>`: WebKit coi ảnh chưa tải là
+ * cỡ 0×0 và vẫn ra cao 0 (đo trong WebKit 26); JPEG xoay EXIF lệch tỉ lệ thì object-fit:contain lo.
+ * WebKit cũ không có aspect-ratio thì như trước — vẫn còn chốt dính đáy ở onload.
+ */
+const DIMS=new Map();
+function sizeImg(n,d,maxW,maxH){
+  n.addEventListener('load',()=>{if(stuckToBottom)autoscroll($('messages'))});
+  if(!Array.isArray(d)||!(d[0]>0)||!(d[1]>0))return;
+  n.style.aspectRatio=d[0]+' / '+d[1];
+  // Không có `100%` ở đây: bong bóng assistant co theo nội dung, % của ảnh chưa tải ra 0 và cả hai cùng
+  // co về 0. Bề ngang màn hình đã có `max-width:100%` trong CSS kẹp.
+  n.style.width='min('+(maxW||d[0]+'px')+', calc('+maxH+' * '+(d[0]/d[1]).toFixed(4)+'))'}
 function addMedia(parent,href,alt){if(noMedia||!mediaBase)return false;const p=mediaPath(href);if(!p)return false;
   const src=mediaBase+p.split('/').map(encodeURIComponent).join('/');let n;
   if(VIDEO_RE.test(p)){n=document.createElement('video');n.controls=true;n.loop=true;n.setAttribute('playsinline','');n.preload='metadata'}
   else{n=document.createElement('img');n.alt=alt||p.split('/').pop();n.loading='lazy';n.decoding='async';n.title=p;
-    n.addEventListener('click',()=>vscode.postMessage({type:'openFile',path:p}))}
+    n.addEventListener('click',()=>vscode.postMessage({type:'openFile',path:p}));sizeImg(n,DIMS.get(p),'','70vh')}
   // File không còn, nằm ngoài gốc host mở, hoặc Electron của VS Code thiếu codec (H.264 trong
   // .mp4/.mov): một nút mở file còn hơn ô đen câm.
   n.addEventListener('error',()=>mediaFallback(n,p));
@@ -561,6 +576,7 @@ function streamInto(d,text){
  * liên tục khi mở transcript dài).
  */
 function addEvent(e,into){const m=$('messages');const host=into||m;
+  if(e.mediaDims)for(const k in e.mediaDims)DIMS.set(k,e.mediaDims[k]);
   const blank=host.querySelector('.empty');if(blank)host.removeChild(blank);
   if(e.type==='turn_done'){const last=host.lastElementChild;
     if(last&&last.classList.contains('assistant-streaming')){
@@ -588,7 +604,7 @@ function addEvent(e,into){const m=$('messages');const host=into||m;
     const srcs=e.imageSrcs||[];
     if(srcs.length){const row=el('div','uimgs');
       srcs.forEach((src,i)=>{const im=document.createElement('img');im.className='uimg';
-        im.alt=String((e.images&&e.images[i])||'image').split('/').pop();im.loading='lazy';im.decoding='async';im.addEventListener('error',()=>mediaGone(im,String((e.images&&e.images[i])||im.alt)));im.src=src;row.appendChild(im)});
+        im.alt=String((e.images&&e.images[i])||'image').split('/').pop();sizeImg(im,e.imageDims&&e.imageDims[i],'180px','140px');im.loading='lazy';im.decoding='async';im.addEventListener('error',()=>mediaGone(im,String((e.images&&e.images[i])||im.alt)));im.src=src;row.appendChild(im)});
       d.appendChild(row)}}
   else if(e.type==='assistant_message'){cls+='assistant';markdown(d,e.text)}
   else if(e.type==='reasoning_summary'){cls+='reasoning';label='Thinking';markdown(d,e.text)}
@@ -597,7 +613,7 @@ function addEvent(e,into){const m=$('messages');const host=into||m;
     // Không có src = host không đổi được đường dẫn thành webview URI. Một dòng chữ còn hơn
     // một ô ảnh vỡ không nói được gì.
     if(!e.src){body(d,'[image: '+(e.alt||'generated')+']',false)}
-    else{const img=document.createElement('img');img.className='assistant-image';img.alt=e.alt||'Generated image';img.loading='lazy';img.decoding='async';img.addEventListener('error',()=>mediaGone(img,img.alt));img.src=e.src;d.appendChild(img);}
+    else{const img=document.createElement('img');img.className='assistant-image';img.alt=e.alt||'Generated image';sizeImg(img,e.dims,'','70vh');img.loading='lazy';img.decoding='async';img.addEventListener('error',()=>mediaGone(img,img.alt));img.src=e.src;d.appendChild(img);}
   }
   else if(e.type==='tool_started'||e.type==='tool_completed'||e.type==='command_started'||e.type==='command_completed'){
     const isCmd=e.type.indexOf('command')===0;
@@ -637,14 +653,19 @@ function renderAll(){const m=$('messages');m.textContent='';pendingRows=new Map(
     while(m.children.length>1500)m.removeChild(m.firstElementChild);
     m.scrollTop=m.scrollHeight}
   renderHeader()}
+/** Chọn project/session xong là gõ được ngay. Màn cảm ứng thì không: focus bật bàn phím che nửa
+ *  transcript. Đang gõ ở ô khác (ô lọc của cột trái) thì cũng không giành — sessionSelected còn tới
+ *  lại sau mỗi lần SSE nối lại, không chỉ khi người dùng bấm. */
+function focusInput(){if(TOUCH)return;const a=document.activeElement;
+  if(a&&a!==document.body&&/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))return;$('input').focus()}
 window.addEventListener('message',ev=>{const x=ev.data;
   // Tới sau transcript (panel cũ, hoặc trang mobile tải trước khi server có nó): vẽ lại cho media hiện.
   if(x.type==='mediaBase'){const b=String(x.base||'');if(b!==mediaBase){mediaBase=b;if(state.events.length)renderAll()}return}
   if(x.type==='sessionSelected'){const m=$('messages'),fromEnd=x.keepScroll?m.scrollHeight-m.scrollTop:0;
     state={session:x.session,draft:null,events:x.events||[],older:x.older||0,workspace:x.workspace,project:x.project,model:state.model,effort:state.effort,scm:state.scm};renderAll();
     // Tải thêm phía trên: giữ nguyên chỗ đang đọc thay vì nhảy xuống đáy như lúc mở session.
-    if(x.keepScroll)m.scrollTop=m.scrollHeight-fromEnd}
-  else if(x.type==='draftSelected'){state={session:null,draft:x.draft,events:[],workspace:x.draft.workspace,project:x.draft.project,model:state.model,effort:state.effort,scm:state.scm};renderAll()}
+    if(x.keepScroll)m.scrollTop=m.scrollHeight-fromEnd;else focusInput()}
+  else if(x.type==='draftSelected'){state={session:null,draft:x.draft,events:[],workspace:x.draft.workspace,project:x.draft.project,model:state.model,effort:state.effort,scm:state.scm};renderAll();focusInput()}
   else if(x.type==='sessionUpdated'){state.session=x.session;renderHeader()}
   else if(x.type==='event'){
     // Không remember: chỉ báo nhất thời, mở lại transcript không được thấy nó.

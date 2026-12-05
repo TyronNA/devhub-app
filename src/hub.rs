@@ -9,7 +9,7 @@ use crate::store::{merge_usage, now_ms, num, skey, Project, Session, Store, Work
 use base64::Engine;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
@@ -112,9 +112,24 @@ fn b64url(s: &str) -> String { base64::engine::general_purpose::URL_SAFE_NO_PAD.
 fn for_web(e: &Value) -> Value {
     let uri = |p: &str| if p.starts_with("data:") { p.to_string() } else { format!("/api/file?p={}", b64url(p)) };
     let t = e["type"].as_str().unwrap_or("");
-    if t == "assistant_image" { if let Some(p) = e["path"].as_str() { let mut x = e.clone(); x["src"] = json!(uri(p)); return x; } }
-    if t == "user_message" { if let Some(a) = e["images"].as_array().filter(|a| !a.is_empty()) { let mut x = e.clone(); x["imageSrcs"] = json!(a.iter().filter_map(|p| p.as_str()).map(uri).collect::<Vec<_>>()); return x; } }
+    let dims = |p: &str| crate::imgsize::dims(Path::new(p)).map(|(w, h)| json!([w, h])).unwrap_or(Value::Null);
+    if t == "assistant_image" { if let Some(p) = e["path"].as_str() { let mut x = e.clone(); x["src"] = json!(uri(p)); x["dims"] = dims(p); return x; } }
+    if t == "user_message" { if let Some(a) = e["images"].as_array().filter(|a| !a.is_empty()) { let mut x = e.clone(); let ps: Vec<&str> = a.iter().filter_map(|p| p.as_str()).collect();
+        x["imageSrcs"] = json!(ps.iter().map(|p| uri(p)).collect::<Vec<_>>()); x["imageDims"] = json!(ps.iter().map(|p| dims(p)).collect::<Vec<_>>()); return x; } }
+    if t == "assistant_message" || t == "reasoning_summary" {
+        let m: Map<String, Value> = media_paths(e["text"].as_str().unwrap_or("")).into_iter().filter_map(|p| { let d = dims(&p); (!d.is_null()).then_some((p, d)) }).collect();
+        if !m.is_empty() { let mut x = e.clone(); x["mediaDims"] = Value::Object(m); return x; }
+    }
     e.clone()
+}
+/// Đường dẫn ảnh tuyệt đối agent nhắc trong markdown (`![](/a.png)`, `` `/a.png` ``) — cùng tập mà
+/// `mediaPath` của chat.js vẽ thành ảnh. Đường dẫn có dấu cách thì bỏ: web vẫn vẽ, chỉ không giữ chỗ trước.
+fn media_paths(text: &str) -> Vec<String> {
+    let mut v: Vec<String> = text.split(|c: char| c.is_whitespace() || "()[]<>`'\"".contains(c))
+        .map(|w| w.strip_prefix("file://").unwrap_or(w))
+        .filter(|w| w.starts_with('/') && { let l = w.to_lowercase(); [".png", ".jpg", ".jpeg", ".gif", ".webp"].iter().any(|x| l.ends_with(x)) })
+        .map(String::from).collect();
+    v.sort(); v.dedup(); v
 }
 /// Claude không có cờ ảnh cho stream-json; nó đọc file bằng tool Read ⇒ path đi kèm prompt.
 fn with_images(prompt: &str, images: &[String]) -> String {
@@ -1159,6 +1174,11 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(1100));
         assert_eq!(prune_attachments(&d, 0), 1); assert!(!d.join("a.png").exists());
         let _ = std::fs::remove_dir_all(&d);
+    }
+    #[test]
+    fn media_paths_bat_link_va_code() {
+        let t = "xem ![a](/tmp/x.png) và `/tmp/y.JPG`, file:///tmp/z.webp bỏ /tmp/n.txt, ~/a.png, (/tmp/x.png)";
+        assert_eq!(media_paths(t), vec!["/tmp/x.png", "/tmp/y.JPG", "/tmp/z.webp"]);
     }
     #[test]
     fn merge_cat_lich_su_theo_moc_live() {
