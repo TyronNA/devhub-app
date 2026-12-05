@@ -146,7 +146,7 @@
       if(it.description){var d=document.createElement('span');d.className='sheet-desc';d.textContent=it.description;row.appendChild(d);}
       row.onclick=function(){closeSheet();onPick(it);};
       // Lọc cả description: repo hay được nhớ theo workspace ("gogox") chứ không theo tên đầy đủ.
-      rows.push({el:row,hay:(it.label+' '+(it.description||'')).toLowerCase()});
+      rows.push({el:row,hay:(it.label+' '+(it.description||'')+' '+(it.hay||'')).toLowerCase()});
       list.appendChild(row);
     })(items[i]);
     if(items.length>=FILTER_MIN)box.appendChild(filterBar(rows,list));
@@ -235,10 +235,13 @@
     var i=it.value.indexOf('|');
     POST({type:'openSession',provider:it.value.slice(0,i),id:it.value.slice(i+1)});
   }
+  /** Project lạ có tên là cả đường dẫn (/Users/…/devhub-vscode) ⇒ lấy đoạn cuối trước khi cắt. */
+  function shortName(n){n=String(n||'').replace(/\/+$/,'');n=n.slice(n.lastIndexOf('/')+1);return n.length>10?n.slice(0,9)+'\u2026':n;}
   function sessionItems(list){
     return list.map(function(x){
-      // Thời gian đứng ĐẦU: tên project dài (mong-giang-ho-cocos2d) đẩy nó ra khỏi dòng và bị cắt bằng dấu ….
-      return {label:x.name||x.title,description:ago(x.updatedAt)+' · '+x.projectName+' · '+x.provider+' · '+x.status,
+      // Thời gian đứng ĐẦU, tên project cắt còn 10 ký tự: dòng mô tả trên điện thoại chỉ chứa ~40 ký tự.
+      // Tên đầy đủ vẫn nằm trong `hay` để ô lọc tìm được.
+      return {label:x.name||x.title,description:ago(x.updatedAt)+' · '+shortName(x.projectName)+' · '+x.provider+' · '+x.status,hay:x.projectName,
               value:x.provider+'|'+x.nativeSessionId};
     });
   }
@@ -310,7 +313,7 @@
         var more=document.createElement('button'); more.className='sheet-more'; more.textContent='\u22EF'; more.title='Actions';
         more.onclick=function(){sessionActions(x);};
         line.appendChild(row); line.appendChild(more);
-        rows.push({el:line,hay:(it.label+' '+(it.description||'')).toLowerCase()});
+        rows.push({el:line,hay:(it.label+' '+(it.description||'')+' '+(it.hay||'')).toLowerCase()});
         list.appendChild(line);
       })(items[i],run.concat(rest)[i]);
       if(s.total>dLimit){var m=document.createElement('button');m.className='sheet-row';m.textContent='Show more ('+(s.total-dLimit)+' older)\u2026';
