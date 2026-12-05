@@ -236,10 +236,10 @@
     POST({type:'openSession',provider:it.value.slice(0,i),id:it.value.slice(i+1)});
   }
   /** Project lạ có tên là cả đường dẫn (/Users/…/devhub-vscode) ⇒ lấy đoạn cuối trước khi cắt. */
-  function shortName(n){n=String(n||'').replace(/\/+$/,'');n=n.slice(n.lastIndexOf('/')+1);return n.length>10?n.slice(0,9)+'\u2026':n;}
+  function shortName(n){n=String(n||'').replace(/\/+$/,'');n=n.slice(n.lastIndexOf('/')+1);return n.length>15?n.slice(0,14)+'\u2026':n;}
   function sessionItems(list){
     return list.map(function(x){
-      // Thời gian đứng ĐẦU, tên project cắt còn 10 ký tự: dòng mô tả trên điện thoại chỉ chứa ~40 ký tự.
+      // Thời gian đứng ĐẦU, tên project cắt còn 15 ký tự: dòng mô tả trên điện thoại chỉ chứa ~40 ký tự.
       // Tên đầy đủ vẫn nằm trong `hay` để ô lọc tìm được.
       return {label:x.name||x.title,description:ago(x.updatedAt)+' · '+shortName(x.projectName)+' · '+x.provider+' · '+x.status,hay:x.projectName,
               value:x.provider+'|'+x.nativeSessionId};
