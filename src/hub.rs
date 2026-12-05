@@ -17,7 +17,9 @@ use tokio::sync::oneshot;
 const PERM_TIMEOUT_MS: u64 = 5 * 60 * 1000;
 const ASK_TIMEOUT_MS: u64 = 60 * 60 * 1000;
 /// Mở session chỉ gửi đuôi: 1.500 dòng DOM vẽ lại từ đầu là thứ làm điện thoại khựng.
-const PAGE: usize = 200;
+/// Trang transcript gửi xuống mỗi lần (mở chat / tải thêm). 80 chứ không 200: trên 4G mỗi lần mở chat là JSON
+/// gzip 7–21 KB thay vì 22–40 KB, còn phần cũ thì web tự xin khi cuộn lên gần đầu.
+const PAGE: usize = 80;
 pub const MAX_EVENTS: usize = 1500;
 /// Mỗi lần nạp transcript giữ tới ~16 MB đuôi file + Value đã parse: chạy song song cả chục cái
 /// (mở nhanh qua nhiều tab, nhiều máy) là đỉnh RSS hàng trăm MB mà allocator trả lại rất chậm.
@@ -130,6 +132,23 @@ fn media_paths(text: &str) -> Vec<String> {
         .filter(|w| w.starts_with('/') && { let l = w.to_lowercase(); [".png", ".jpg", ".jpeg", ".gif", ".webp"].iter().any(|x| l.ends_with(x)) })
         .map(String::from).collect();
     v.sort(); v.dedup(); v
+}
+/// Snapshot gửi đi: `*_started` đã có `*_completed` cùng callId thì chỉ giữ bản completed, đặt vào ĐÚNG chỗ của
+/// started (web vẽ dòng ở vị trí started rồi ghi đè bằng completed — DOM y hệt) — bớt ~20% JSON. Không có callId
+/// hoặc chưa xong thì giữ nguyên. Chỉ áp cho snapshot; event live vẫn tới từng cái.
+fn fold_started(evs: &[Value]) -> Vec<Value> {
+    let id = |e: &Value| e["callId"].as_str().filter(|s| !s.is_empty()).map(String::from);
+    let kind = |e: &Value| e["type"].as_str().and_then(|t| t.strip_suffix("_completed")).map(String::from);
+    let done: HashMap<(String, String), usize> = evs.iter().enumerate().filter_map(|(i, e)| Some(((kind(e)?, id(e)?), i))).collect();
+    let mut moved: HashSet<usize> = HashSet::new();
+    let mut out = Vec::with_capacity(evs.len());
+    for (i, e) in evs.iter().enumerate() {
+        if moved.contains(&i) { continue; }
+        let started = e["type"].as_str().and_then(|t| t.strip_suffix("_started")).map(String::from);
+        if let (Some(k), Some(c)) = (started, id(e)) { if let Some(&j) = done.get(&(k, c)) { if j > i && moved.insert(j) { out.push(evs[j].clone()); continue; } } }
+        out.push(e.clone());
+    }
+    out
 }
 /// Claude không có cờ ảnh cho stream-json; nó đọc file bằng tool Read ⇒ path đi kèm prompt.
 fn with_images(prompt: &str, images: &[String]) -> String {
@@ -712,7 +731,7 @@ impl Hub {
         let k = s.key();
         let n = match &c.shown { Some((sk, n)) if *sk == k => *n, _ => PAGE };
         // Chỉ chép phần đuôi gửi đi — clone cả buffer (tới 1.500 event) mỗi lần mở tab là phí.
-        let (tail, total): (Vec<Value>, usize) = match self.buffers.get(&k) { Some(all) => (all[all.len().saturating_sub(n)..].iter().map(for_web).collect(), all.len()), None => (vec![], 0) };
+        let (tail, total): (Vec<Value>, usize) = match self.buffers.get(&k) { Some(all) => (fold_started(&all[all.len().saturating_sub(n)..]).iter().map(for_web).collect(), all.len()), None => (vec![], 0) };
         let c = self.clients.get_mut(client).unwrap(); c.shown = Some((k, n));
         let mut msg = json!({"type":"sessionSelected","session":s,"events":tail,"workspace":c.workspace,"project":c.project,"older":total.saturating_sub(n)});
         if keep_scroll { msg["keepScroll"] = json!(true); }
@@ -1174,6 +1193,13 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(1100));
         assert_eq!(prune_attachments(&d, 0), 1); assert!(!d.join("a.png").exists());
         let _ = std::fs::remove_dir_all(&d);
+    }
+    #[test]
+    fn fold_started_giu_cho_cua_started() {
+        let e = |t: &str, id: &str| json!({"type":t,"callId":id});
+        let v = vec![e("command_started","a"), e("tool_started","b"), json!({"type":"assistant_message"}), e("tool_completed","b"), e("command_completed","a"), e("command_started","c"), e("tool_started","")];
+        let t: Vec<String> = fold_started(&v).iter().map(|x| format!("{}:{}", x["type"].as_str().unwrap(), x["callId"].as_str().unwrap_or(""))).collect();
+        assert_eq!(t, ["command_completed:a", "tool_completed:b", "assistant_message:", "command_started:c", "tool_started:"]);
     }
     #[test]
     fn media_paths_bat_link_va_code() {

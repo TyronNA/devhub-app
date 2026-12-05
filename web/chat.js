@@ -390,7 +390,7 @@ function addMedia(parent,href,alt){if(noMedia||!mediaBase)return false;const p=m
   // File không còn, nằm ngoài gốc host mở, hoặc Electron của VS Code thiếu codec (H.264 trong
   // .mp4/.mov): một nút mở file còn hơn ô đen câm.
   n.addEventListener('error',()=>mediaFallback(n,p));
-  n.className='assistant-image';n.src=n.tagName==='IMG'?small(src,1000):src;parent.appendChild(n);return true}
+  n.className='assistant-image';n.src=n.tagName==='IMG'?small(src,800):src;parent.appendChild(n);return true}
 function inline(parent,text){
   const re=/(\\[\\`*_~\[\]()#+\-.!])|(\*\*\*[^*]+\*\*\*|___[^_]+___)|(\*\*[^*]+\*\*|__[^_]+__)|(~~[^~]+~~)|(`+[^`]+`+)|(\*[^*\n]+\*|_[^_\n]+_(?![A-Za-z0-9]))|(!?\[[^\]]*\]\([^)\s]+\))|(https?:\/\/[^\s<>()]+)/g;
   let last=0,m;
@@ -615,7 +615,7 @@ function addEvent(e,into){const m=$('messages');const host=into||m;
     // Không có src = host không đổi được đường dẫn thành webview URI. Một dòng chữ còn hơn
     // một ô ảnh vỡ không nói được gì.
     if(!e.src){body(d,'[image: '+(e.alt||'generated')+']',false)}
-    else{const img=document.createElement('img');img.className='assistant-image';img.alt=e.alt||'Generated image';sizeImg(img,e.dims,'','70vh');img.loading='lazy';img.decoding='async';img.addEventListener('error',()=>mediaGone(img,img.alt));img.src=small(e.src,1000);d.appendChild(img);}
+    else{const img=document.createElement('img');img.className='assistant-image';img.alt=e.alt||'Generated image';sizeImg(img,e.dims,'','70vh');img.loading='lazy';img.decoding='async';img.addEventListener('error',()=>mediaGone(img,img.alt));img.src=small(e.src,800);d.appendChild(img);}
   }
   else if(e.type==='tool_started'||e.type==='tool_completed'||e.type==='command_started'||e.type==='command_completed'){
     const isCmd=e.type.indexOf('command')===0;
@@ -648,7 +648,7 @@ function renderAll(){const m=$('messages');m.textContent='';pendingRows=new Map(
   if(!state.events||!state.events.length)m.appendChild(el('div','empty','No messages yet.'));
   else{const frag=document.createDocumentFragment();
     // Chỉ trang mobile gửi `older` (nó chỉ nhận đuôi transcript); panel không bao giờ thấy nút này.
-    if(state.older>0){const b=el('button','chip older','Load '+Math.min(state.older,200)+' earlier ('+state.older+' hidden)');
+    if(state.older>0){const b=el('button','chip older','Load '+Math.min(state.older,80)+' earlier ('+state.older+' hidden)');
       b.addEventListener('click',loadOlder);frag.appendChild(b)}
     for(const e of state.events)addEvent(e,frag);
     m.appendChild(frag);
