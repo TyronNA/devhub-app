@@ -12,5 +12,6 @@ description: Ship the Dev Hub Rust app — test, commit, push, build the release
    (LTO fat ≈ 40 s). Check: `strings "$HOME/Applications/Dev Hub.app/Contents/MacOS/devhub" | grep -c '<new string>'` ≥ 1.
 5. 🔴 Restart: walk `ps -o ppid=` up from `$$`; if `Dev Hub.app` is an ancestor, do NOT quit it — it kills
    this session. Tell the owner to Quit + reopen; phone CSS/JS also needs the Home Screen PWA closed and reopened.
-   A rebuilt app is ad-hoc signed again ⇒ macOS may re-ask for folder access.
+   The bundle line ends `signed: cert …`; `signed: ad-hoc` means the identity in
+   `~/.config/devhub/sign-identity` is missing from the keychain ⇒ macOS re-asks for folder access.
 6. Nothing goes to n100 or the old VS Code extension.

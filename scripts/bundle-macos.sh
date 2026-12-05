@@ -2,7 +2,9 @@
 # Đóng gói `dist/Dev Hub.app` (+ zip) từ bản release. Chạy: scripts/bundle-macos.sh
 #   UNIVERSAL=1  thêm x86_64 và gộp bằng lipo (cần `rustup target add x86_64-apple-darwin`)
 #   INSTALL=1    chép vào ~/Applications (không cần sudo)
-# Ký ad-hoc: chạy được trên máy này và máy khác sau khi bỏ quarantine; notarize cần Developer ID.
+# Ký: SIGN_ID (hoặc SHA-1 trong ~/.config/devhub/sign-identity) nếu keychain có identity đó, không thì ad-hoc.
+#   Ad-hoc đổi chữ ký mỗi lần build ⇒ macOS hỏi lại quyền thư mục; ký bằng chứng chỉ thì requirement cố định
+#   (bundle id + CN) nên quyền giữ qua các lần build, tới khi chứng chỉ hết hạn. Notarize cần Developer ID.
 set -eu
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
@@ -44,7 +46,13 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 plutil -lint "$APP/Contents/Info.plist" >/dev/null
-codesign --force --sign - "$APP"
+SIGN_ID=${SIGN_ID:-$(cat "$HOME/.config/devhub/sign-identity" 2>/dev/null || true)}
+if [ -n "$SIGN_ID" ] && security find-identity -v -p codesigning | grep -q "$SIGN_ID"; then
+  codesign --force --sign "$SIGN_ID" "$APP"; SIGNED="cert $SIGN_ID"
+else
+  [ -n "$SIGN_ID" ] && echo "sign identity $SIGN_ID không có trong keychain — ký ad-hoc"
+  codesign --force --sign - "$APP"; SIGNED=ad-hoc
+fi
 codesign --verify --strict "$APP"
 ZIP="dist/DevHub-$VERSION-macos-$ARCH.zip"
 rm -f "$ZIP"; ditto -c -k --keepParent "$APP" "$ZIP"
@@ -52,4 +60,4 @@ if [ "${INSTALL:-0}" = 1 ]; then
   mkdir -p "$HOME/Applications"; rm -rf "$HOME/Applications/Dev Hub.app"; ditto "$APP" "$HOME/Applications/Dev Hub.app"
   echo "installed: $HOME/Applications/Dev Hub.app"
 fi
-echo "app: $APP ($(du -sh "$APP" | cut -f1)), zip: $ZIP ($(du -h "$ZIP" | cut -f1)), binary $(lipo -archs "$APP/Contents/MacOS/devhub")"
+echo "app: $APP ($(du -sh "$APP" | cut -f1)), zip: $ZIP ($(du -h "$ZIP" | cut -f1)), binary $(lipo -archs "$APP/Contents/MacOS/devhub"), signed: $SIGNED"
