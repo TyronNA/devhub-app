@@ -194,12 +194,22 @@ async fn assets(State(st): State<Arc<AppState>>, h: HeaderMap, axum::extract::Pa
 struct Gone(UnboundedSender<Cmd>, String);
 impl Drop for Gone { fn drop(&mut self) { let _ = self.0.send(Cmd::Disconnect { id: self.1.clone() }); } }
 
+fn wants_gzip(h: &HeaderMap) -> bool { h.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok()).is_some_and(|v| v.split(',').any(|e| e.trim().starts_with("gzip"))) }
+/// JSON lớn (danh sách session ~60 KB) nén còn ~1/5 khi trình duyệt nhận gzip.
+fn json_gz(h: &HeaderMap, v: &Value) -> Response {
+    let body = serde_json::to_vec(v).unwrap_or_default();
+    if !wants_gzip(h) || body.len() < 1024 { return ([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "no-store")], body).into_response(); }
+    use std::io::Write; let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()); let _ = e.write_all(&body);
+    ([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "no-store"), (header::CONTENT_ENCODING, "gzip"), (header::VARY, "accept-encoding")], e.finish().unwrap_or_default()).into_response()
+}
+
 async fn stream_route(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
     if !st.authed(&h) { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad or missing token."); }
     let (tx, rx) = unbounded_channel::<String>();
     let (rtx, rrx) = oneshot::channel();
     if st.hub.send(Cmd::Connect { tx, reply: rtx }).is_err() { return text(StatusCode::SERVICE_UNAVAILABLE, "hub down"); }
     let Ok(id) = rrx.await else { return text(StatusCode::SERVICE_UNAVAILABLE, "hub down") };
+    if wants_gzip(&h) { return gz_stream(rx, Gone(st.hub.clone(), id)); }
     let s: std::pin::Pin<Box<dyn Stream<Item = Result<Event, Infallible>> + Send>> = Box::pin(stream::unfold((rx, Gone(st.hub.clone(), id)), |(mut rx, g): (UnboundedReceiver<String>, Gone)| async move {
         rx.recv().await.map(|m| (Ok(Event::default().data(m)), (rx, g)))
     }));
@@ -209,6 +219,23 @@ async fn stream_route(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response
     r.headers_mut().insert(header::CACHE_CONTROL, "no-store, no-transform".parse().unwrap());
     r.headers_mut().insert("x-accel-buffering", "no".parse().unwrap());
     r
+}
+
+/// SSE nén: transcript mở chat (~100–170 KB JSON) còn ~1/4 — qua 4G đó là nửa giây. Một GzEncoder sống suốt
+/// ống (từ điển dùng chung giữa các frame) và sync-flush sau MỖI frame: không flush thì zlib giữ byte lại và
+/// tin nhắn đứng ở server tới khi đủ block. Ping 25 s như nhánh không nén, và cũng là message thật.
+fn gz_stream(rx: UnboundedReceiver<String>, g: Gone) -> Response {
+    use std::io::Write;
+    let enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    let body = stream::unfold((rx, g, enc), |(mut rx, g, mut enc)| async move {
+        let m = tokio::select! { m = rx.recv() => m?, _ = tokio::time::sleep(std::time::Duration::from_secs(25)) => r#"{"type":"ping"}"#.to_string() };
+        let frame = format!("data: {}\n\n", m.replace('\n', "\ndata: "));
+        enc.write_all(frame.as_bytes()).ok()?; enc.flush().ok()?;
+        let out = std::mem::take(enc.get_mut());
+        Some((Ok::<_, Infallible>(axum::body::Bytes::from(out)), (rx, g, enc)))
+    });
+    Response::builder().header(header::CONTENT_TYPE, "text/event-stream").header(header::CONTENT_ENCODING, "gzip").header(header::VARY, "accept-encoding")
+        .header(header::CACHE_CONTROL, "no-store, no-transform").header("x-accel-buffering", "no").body(Body::from_stream(body)).unwrap()
 }
 
 /// Bản thứ hai của app (mở từ Finder khi LaunchAgent đã chạy một bản) gọi vào đây rồi tự thoát.
@@ -229,7 +256,7 @@ async fn sessions(State(st): State<Arc<AppState>>, h: HeaderMap, Query(q): Query
         Some(mut v) => {
             // Danh sách/cây không đọc usage (~70% mỗi dòng): điện thoại qua Tailscale tải 200 dòng ≈ 210 KB → ~60 KB.
             if slim { if let Some(a) = v["sessions"].as_array_mut() { for s in a { if let Some(o) = s.as_object_mut() { for k in ["usage", "model", "effort", "createdAt", "workspaceId"] { o.remove(k); } } } } }
-            ([(header::CACHE_CONTROL, "no-store")], Json(v)).into_response()
+            json_gz(&h, &v)
         }
         None => text(StatusCode::SERVICE_UNAVAILABLE, "hub down"),
     }
@@ -311,11 +338,13 @@ async fn file(State(st): State<Arc<AppState>>, h: HeaderMap, Query(q): Query<Has
         None => match base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(q.get("p").map(|s| s.trim_end_matches('=')).unwrap_or("")).ok().and_then(|b| String::from_utf8(b).ok()) { Some(s) => s, None => return text(StatusCode::BAD_REQUEST, "bad path") },
     };
     let real = match media_path(&st.roots, &raw) { Ok(p) => p, Err(c) => return text(c, if c == StatusCode::NOT_FOUND { "gone" } else { "not a media file inside the media roots" }) };
-    let ty = mime_of(&real).unwrap_or("application/octet-stream");
+    let hashed = real.starts_with(std::fs::canonicalize(crate::claude::parser::tool_image_dir()).unwrap_or_default()) && real.parent().is_some();
+    let w = q.get("w").and_then(|w| w.parse::<u32>().ok()).filter(|w| (200..=2000).contains(w));
+    let (real, ty) = match w { Some(w) => match small(&real, w).await { Some(t) => (t, "image/jpeg"), None => (real.clone(), mime_of(&real).unwrap_or("application/octet-stream")) },
+        None => (real.clone(), mime_of(&real).unwrap_or("application/octet-stream")) };
     let Ok(mut fh) = tokio::fs::File::open(&real).await else { return text(StatusCode::NOT_FOUND, "gone") };
     let size = match fh.metadata().await { Ok(m) => m.len() as usize, Err(_) => return text(StatusCode::NOT_FOUND, "gone") };
-    // Ảnh tool tên theo sha1 nội dung ⇒ không bao giờ đổi, cache hẳn.
-    let hashed = real.starts_with(std::fs::canonicalize(crate::claude::parser::tool_image_dir()).unwrap_or_default()) && real.parent().is_some();
+    // Ảnh tool tên theo sha1 nội dung ⇒ không bao giờ đổi, cache hẳn (bản nhẹ của nó cũng vậy).
     let cache = if hashed { "private, max-age=31536000, immutable" } else { "private, max-age=600" };
     // Safari không phát <video> nếu không có 206 cho Range — kể cả file nhỏ.
     let range = h.get(header::RANGE).and_then(|v| v.to_str().ok()).and_then(|r| r.strip_prefix("bytes=")).and_then(|r| r.split_once('-'));
@@ -338,6 +367,43 @@ async fn file(State(st): State<Arc<AppState>>, h: HeaderMap, Query(q): Query<Has
         match fh.read(&mut buf).await { Ok(0) | Err(_) => None, Ok(n) => { buf.truncate(n); Some((Ok::<_, std::io::Error>(axum::body::Bytes::from(buf)), fh)) } }
     }));
     Response::builder().header(header::CONTENT_TYPE, ty).header(header::ACCEPT_RANGES, "bytes").header(header::CACHE_CONTROL, cache).header(header::CONTENT_LENGTH, size).body(body).unwrap()
+}
+
+/// Bản nhẹ cho điện thoại (đo: ảnh tool trung bình 264 KB PNG; JPEG q70 ≤1000px còn ~1/3) — qua 4G đó là
+/// phần nặng nhất mỗi lần mở chat. `sips` có sẵn trên macOS; cache theo đường dẫn+mtime+cỡ nên file sửa là ra bản mới.
+/// Không làm cho: file nhỏ, GIF (động), WebP, PNG trong suốt (JPEG không có alpha ⇒ nền đen). Lỗi gì cũng trả None ⇒ gửi bản gốc.
+async fn small(src: &Path, w: u32) -> Option<PathBuf> {
+    static SIPS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let meta = tokio::fs::metadata(src).await.ok()?;
+    let ext = src.extension()?.to_string_lossy().to_lowercase();
+    if meta.len() < 120 * 1024 || !["png", "jpg", "jpeg"].contains(&ext.as_str()) { return None; }
+    let (iw, ih) = crate::imgsize::dims(src)?;
+    if iw.max(ih) <= w && ext != "png" { return None; }
+    let mtime = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+    let key = sha1_smol::Sha1::from(format!("{}|{mtime}|{}|{w}", src.display(), meta.len())).digest().to_string();
+    let dir = std::env::temp_dir().join("devhub-thumbs"); let out = dir.join(format!("{key}.jpg")); let skip = dir.join(format!("{key}.skip"));
+    if tokio::fs::metadata(&out).await.is_ok() { return Some(out); }
+    if tokio::fs::metadata(&skip).await.is_ok() { return None; }
+    let _slot = SIPS.acquire().await.ok()?;
+    if tokio::fs::metadata(&out).await.is_ok() { return Some(out); }
+    tokio::fs::create_dir_all(&dir).await.ok()?;
+    // Ảnh chụp màn hình hay là RGBA mà đục hết (108/300 ảnh tool gần nhất) ⇒ phải decode mới biết; ảnh trong suốt
+    // thật thì ghi `.skip` để lần sau khỏi decode lại.
+    if ext == "png" {
+        let p = src.to_path_buf();
+        let alpha = tokio::task::spawn_blocking(move || { let mut head = vec![0u8; 64 * 1024]; use std::io::Read;
+            let n = std::fs::File::open(&p).and_then(|mut f| f.read(&mut head)).unwrap_or(0);
+            crate::imgsize::png_alpha(&head[..n]) && !crate::imgsize::png_opaque(&p) }).await.unwrap_or(true);
+        if alpha { let _ = tokio::fs::write(&skip, b"").await; return None; }
+    }
+    // Ghi ra tên tạm rồi rename: hai request cùng ảnh không bao giờ đọc phải file đang ghi dở.
+    let tmp = dir.join(format!("{key}.{}.tmp.jpg", rand::random::<u32>()));
+    let ok = tokio::process::Command::new("/usr/bin/sips").args(["-s", "format", "jpeg", "-s", "formatOptions", "70", "-Z", &w.to_string()]).arg(src).arg("--out").arg(&tmp)
+        .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().await.map(|s| s.success()).unwrap_or(false);
+    let small_enough = ok && tokio::fs::metadata(&tmp).await.map(|m| m.len() < meta.len()).unwrap_or(false);
+    if !small_enough { let _ = tokio::fs::remove_file(&tmp).await; return None; }
+    tokio::fs::rename(&tmp, &out).await.ok()?;
+    Some(out)
 }
 
 /// Xem file chữ từ điện thoại (bấm đường dẫn trong chat). Gốc KHÔNG phải `~` như media — không chốt đuôi

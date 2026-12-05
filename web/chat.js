@@ -373,6 +373,8 @@ function mediaFallback(node,p){const b=el('button','path','\u25B6 '+p);b.dataset
  * WebKit cũ không có aspect-ratio thì như trước — vẫn còn chốt dính đáy ở onload.
  */
 const DIMS=new Map();
+/** Điện thoại xin bản nhẹ (JPEG ≤w px, host làm và cache); host tự trả bản gốc khi không đáng làm. Desktop là localhost — khỏi. */
+function small(src,w){return TOUCH&&String(src).indexOf('/api/file?')===0?src+'&w='+w:src}
 function sizeImg(n,d,maxW,maxH){
   n.addEventListener('load',()=>{if(stuckToBottom)autoscroll($('messages'))});
   if(!Array.isArray(d)||!(d[0]>0)||!(d[1]>0))return;
@@ -388,7 +390,7 @@ function addMedia(parent,href,alt){if(noMedia||!mediaBase)return false;const p=m
   // File không còn, nằm ngoài gốc host mở, hoặc Electron của VS Code thiếu codec (H.264 trong
   // .mp4/.mov): một nút mở file còn hơn ô đen câm.
   n.addEventListener('error',()=>mediaFallback(n,p));
-  n.className='assistant-image';n.src=src;parent.appendChild(n);return true}
+  n.className='assistant-image';n.src=n.tagName==='IMG'?small(src,1000):src;parent.appendChild(n);return true}
 function inline(parent,text){
   const re=/(\\[\\`*_~\[\]()#+\-.!])|(\*\*\*[^*]+\*\*\*|___[^_]+___)|(\*\*[^*]+\*\*|__[^_]+__)|(~~[^~]+~~)|(`+[^`]+`+)|(\*[^*\n]+\*|_[^_\n]+_(?![A-Za-z0-9]))|(!?\[[^\]]*\]\([^)\s]+\))|(https?:\/\/[^\s<>()]+)/g;
   let last=0,m;
@@ -604,7 +606,7 @@ function addEvent(e,into){const m=$('messages');const host=into||m;
     const srcs=e.imageSrcs||[];
     if(srcs.length){const row=el('div','uimgs');
       srcs.forEach((src,i)=>{const im=document.createElement('img');im.className='uimg';
-        im.alt=String((e.images&&e.images[i])||'image').split('/').pop();sizeImg(im,e.imageDims&&e.imageDims[i],'180px','140px');im.loading='lazy';im.decoding='async';im.addEventListener('error',()=>mediaGone(im,String((e.images&&e.images[i])||im.alt)));im.src=src;row.appendChild(im)});
+        im.alt=String((e.images&&e.images[i])||'image').split('/').pop();sizeImg(im,e.imageDims&&e.imageDims[i],'180px','140px');im.loading='lazy';im.decoding='async';im.addEventListener('error',()=>mediaGone(im,String((e.images&&e.images[i])||im.alt)));im.src=small(src,400);row.appendChild(im)});
       d.appendChild(row)}}
   else if(e.type==='assistant_message'){cls+='assistant';markdown(d,e.text)}
   else if(e.type==='reasoning_summary'){cls+='reasoning';label='Thinking';markdown(d,e.text)}
@@ -613,7 +615,7 @@ function addEvent(e,into){const m=$('messages');const host=into||m;
     // Không có src = host không đổi được đường dẫn thành webview URI. Một dòng chữ còn hơn
     // một ô ảnh vỡ không nói được gì.
     if(!e.src){body(d,'[image: '+(e.alt||'generated')+']',false)}
-    else{const img=document.createElement('img');img.className='assistant-image';img.alt=e.alt||'Generated image';sizeImg(img,e.dims,'','70vh');img.loading='lazy';img.decoding='async';img.addEventListener('error',()=>mediaGone(img,img.alt));img.src=e.src;d.appendChild(img);}
+    else{const img=document.createElement('img');img.className='assistant-image';img.alt=e.alt||'Generated image';sizeImg(img,e.dims,'','70vh');img.loading='lazy';img.decoding='async';img.addEventListener('error',()=>mediaGone(img,img.alt));img.src=small(e.src,1000);d.appendChild(img);}
   }
   else if(e.type==='tool_started'||e.type==='tool_completed'||e.type==='command_started'||e.type==='command_completed'){
     const isCmd=e.type.indexOf('command')===0;

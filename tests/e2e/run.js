@@ -110,7 +110,8 @@ function take(){msgs.length=0;}
   rd2.cancel().catch(()=>{});
   // ---------- thao tác session / project ----------
   take();await post({type:'renameSession',provider:'claude',id:sid,name:'  Tên   mới '});const rn=await waitFor(x=>x.type==='sessionUpdated'&&x.session.name);
-  ok(rn.session.name==='Tên mới'&&msgs.some(x=>x.type==='sessionsChanged'),'renameSession → name gọn khoảng trắng + sessionsChanged');
+  // sessionsChanged đi SAU sessionUpdated: SSE nén flush từng frame nên hai tin không chắc tới cùng một lần đọc.
+  ok(rn.session.name==='Tên mới'&&!!(await waitFor(x=>x.type==='sessionsChanged').catch(()=>null)),'renameSession → name gọn khoảng trắng + sessionsChanged');
   take();await post({type:'sendPrompt',text:'after rename'});await waitFor(x=>x.type==='sessionUpdated'&&x.session.status==='done');
   ok(msgs.filter(x=>x.type==='sessionUpdated').every(x=>x.session.name==='Tên mới'),'lượt mới không lật tên về cũ');
   const lim=await (await fetch(base+'/api/sessions?limit=1',{headers:H})).json();ok(lim.sessions.length===1&&lim.total>=1,'/api/sessions?limit=1 + total');

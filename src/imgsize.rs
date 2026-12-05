@@ -47,6 +47,31 @@ pub fn parse(b: &[u8]) -> Option<(u32, u32)> {
     None
 }
 
+/// PNG có kênh trong suốt (RGBA/LA, hoặc bảng màu kèm tRNS): đổi sang JPEG là nền thành đen ⇒ không làm bản nhẹ.
+pub fn png_alpha(b: &[u8]) -> bool {
+    if !b.starts_with(b"\x89PNG\r\n\x1a\n") || b.len() < 26 { return false; }
+    if matches!(b[25], 4 | 6) { return true; }
+    let mut i = 8;
+    while i + 8 <= b.len() {
+        let n = u32::from_be_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]) as usize;
+        match &b[i + 4..i + 8] { b"tRNS" => return true, b"IDAT" => return false, _ => {} }
+        i += 12 + n;
+    }
+    false
+}
+
+/// RGBA/LA mà mọi pixel đều đục (ảnh chụp màn hình hay lưu kiểu này) thì JPEG vẫn an toàn. Phải decode cả ảnh
+/// nên chỉ gọi khi header đã báo có alpha; lỗi decode ⇒ coi như trong suốt (không làm bản nhẹ).
+pub fn png_opaque(path: &Path) -> bool {
+    let Ok(f) = std::fs::File::open(path) else { return false };
+    let mut d = png::Decoder::new(std::io::BufReader::new(f)); d.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let Ok(mut r) = d.read_info() else { return false };
+    let Some(n) = r.output_buffer_size() else { return false }; let mut buf = vec![0u8; n];
+    let Ok(info) = r.next_frame(&mut buf) else { return false };
+    let step = match info.color_type { png::ColorType::Rgba => 4, png::ColorType::GrayscaleAlpha => 2, _ => return true };
+    buf[..info.buffer_size()].chunks_exact(step).all(|p| p[step - 1] == 255)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -61,5 +86,13 @@ mod tests {
         let mut w = b"RIFF\0\0\0\0WEBPVP8X".to_vec(); w.extend([0u8; 8]); w.extend([0x0f, 0x03, 0, 0x97, 0x06, 0]); w.extend([0u8; 4]);
         assert_eq!(parse(&w), Some((784, 1688)));
         assert_eq!(parse(b"not an image at all"), None);
+        let mut rgba = png.clone(); rgba.extend([8, 6, 0, 0, 0]); assert!(png_alpha(&rgba));
+        for (px, want) in [([9u8, 9, 9, 255], true), ([9, 9, 9, 0], false)] {
+            let f = std::env::temp_dir().join(format!("devhub-opaque-{want}.png"));
+            { let mut e = png::Encoder::new(std::fs::File::create(&f).unwrap(), 2, 1); e.set_color(png::ColorType::Rgba); e.set_depth(png::BitDepth::Eight);
+              let mut data = vec![1, 2, 3, 255]; data.extend(px); e.write_header().unwrap().write_image_data(&data).unwrap(); }
+            assert_eq!(png_opaque(&f), want); let _ = std::fs::remove_file(&f);
+        }
+        let mut rgb = png.clone(); rgb.extend([8, 2, 0, 0, 0]); rgb.extend([0, 0, 0, 0]); rgb.extend(b"IDAT"); assert!(!png_alpha(&rgb));
     }
 }
