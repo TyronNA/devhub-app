@@ -65,6 +65,8 @@ struct Client {
     tx: UnboundedSender<String>,
     session: Option<Session>, draft: Option<Draft>, workspace: Option<Workspace>, project: Option<Project>,
     model: Option<String>, effort: Option<String>, shown: Option<(String, usize)>,
+    /// (epoch buffer, chỉ số tuyệt đối của event đầu client đang có) — để `loadOlder` chỉ gửi trang mới.
+    head: Option<(u64, u64)>,
 }
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Queued { text: String, images: Vec<String> }
@@ -76,14 +78,18 @@ struct GitEntry { at: f64, status: Option<Value>, inflight: bool, hot: bool }
 struct CTurn { provider: String, sid: String, pid: Option<u32>, compact: bool, cancelled: bool }
 
 /// LRU nhỏ: 12 session × 1.500 event. Session nằm ngoài thì mở lại đọc từ transcript.
+/// `ids[k]` = (epoch, số event đã drain ở đầu): chỉ số tuyệt đối = drained + vị trí, sống qua append/drain.
+/// Buffer bị thay (set: nạp lại, rekey) ⇒ epoch mới, chỉ số client giữ không còn nghĩa.
 #[derive(Default)]
-struct Buffers { m: HashMap<String, Vec<Value>>, order: VecDeque<String> }
+struct Buffers { m: HashMap<String, Vec<Value>>, order: VecDeque<String>, ids: HashMap<String, (u64, u64)>, next: u64 }
 impl Buffers {
     fn touch(&mut self, k: &str) { self.order.retain(|x| x != k); self.order.push_back(k.into()); while self.order.len() > MAX_BUFFERED_SESSIONS { if let Some(o) = self.order.pop_front() { self.m.remove(&o); } } }
     fn get(&mut self, k: &str) -> Option<&Vec<Value>> { if self.m.contains_key(k) { self.touch(k); } self.m.get(k) }
-    fn set(&mut self, k: &str, mut v: Vec<Value>) { if v.len() > MAX_EVENTS { v.drain(..v.len() - MAX_EVENTS); } self.m.insert(k.into(), v); self.touch(k); }
+    fn set(&mut self, k: &str, mut v: Vec<Value>) { if v.len() > MAX_EVENTS { v.drain(..v.len() - MAX_EVENTS); } self.m.insert(k.into(), v); self.next += 1; self.ids.insert(k.into(), (self.next, 0)); self.touch(k); }
+    fn id(&mut self, k: &str) -> (u64, u64) { let n = &mut self.next; *self.ids.entry(k.into()).or_insert_with(|| { *n += 1; (*n, 0) }) }
     /// Delta liền nhau gộp thành một; `assistant_view` sau chứa trọn cái trước nên thay thế.
     fn append(&mut self, k: &str, e: Value) {
+        if !self.m.contains_key(k) { self.next += 1; self.ids.insert(k.into(), (self.next, 0)); }
         let cur = self.m.entry(k.into()).or_default();
         let t = e["type"].as_str().unwrap_or("");
         if let Some(last) = cur.last_mut() {
@@ -91,7 +97,7 @@ impl Buffers {
             if lt == "assistant_delta" && t == "assistant_delta" { let txt = format!("{}{}", last["text"].as_str().unwrap_or(""), e["text"].as_str().unwrap_or("")); *last = e; last["text"] = json!(txt); self.touch(k); return; }
             if lt == "assistant_view" && t == "assistant_view" { *last = e; self.touch(k); return; }
         }
-        cur.push(e); if cur.len() > MAX_EVENTS { let n = cur.len() - MAX_EVENTS; cur.drain(..n); }
+        cur.push(e); if cur.len() > MAX_EVENTS { let n = cur.len() - MAX_EVENTS; cur.drain(..n); if let Some(x) = self.ids.get_mut(k) { x.1 += n as u64; } }
         self.touch(k);
     }
 }
@@ -249,7 +255,7 @@ impl Hub {
             match cmd {
                 Cmd::Connect { tx, reply } => {
                     let id = uuid::Uuid::new_v4().to_string();
-                    let c = Client { tx, session: None, draft: None, workspace: None, project: None, model: None, effort: None, shown: None };
+                    let c = Client { tx, session: None, draft: None, workspace: None, project: None, model: None, effort: None, shown: None, head: None };
                     self.clients.insert(id.clone(), c);
                     self.post(&id, json!({"type":"hello","clientId":id,"build":crate::server::build_id()}));
                     self.post(&id, json!({"type":"mediaBase","base":"/api/file?f="}));
@@ -627,12 +633,18 @@ impl Hub {
     /// Chỉ báo cái mắt chưa thấy: `background` bỏ qua khi cửa sổ đang focus VÀ có client đang xem session đó.
     fn cli_exes(&self) -> Vec<(&'static str, String)> { vec![("claude", self.cfg.claude.executable.clone()), ("codex", self.cfg.codex.executable.clone())] }
     fn notify(&self, s: &Session, what: &str) {
-        let Some(focused) = self.focused else { return };
-        match self.cfg.notify.as_str() { "off" => return, "always" => {}, _ => if focused && !self.viewers(&s.provider, &s.native_session_id).is_empty() { return } }
+        if self.cfg.notify == "off" { return; }
+        let always = self.cfg.notify == "always";
         let project = self.store.workspaces.projects.iter().find(|p| p.id == s.project_id).map(|p| p.name.clone())
             .unwrap_or_else(|| std::path::Path::new(&s.cwd).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
         let title = format!("{project} · {} {what}", codex::label(&s.provider));
         let body: String = s.title.chars().take(120).collect();
+        // Toast trong trang (như showInformationMessage của extension): mỗi tab tự xét — tab đang xem chính session này thì mắt đã thấy.
+        let toast = json!({"type":"toast","title":title,"body":body,"provider":s.provider,"id":s.native_session_id});
+        for (id, c) in &self.clients { if always || c.session.as_ref().map(|x| x.key() != s.key()).unwrap_or(true) { self.post(id, toast.clone()); } }
+        // Cửa sổ đang focus thì toast đã đủ — thêm banner macOS là báo hai lần. Chưa biết focus (headless) ⇒ thôi như cũ.
+        let Some(focused) = self.focused else { return };
+        if focused { return; }
         // Chuỗi đi qua argv, không nối vào AppleScript: tiêu đề session là văn bản tuỳ ý.
         if crate::notify::available() {
             let (id, t) = (format!("{}|{}", s.provider, s.native_session_id), title.clone());
@@ -732,7 +744,8 @@ impl Hub {
         let n = match &c.shown { Some((sk, n)) if *sk == k => *n, _ => PAGE };
         // Chỉ chép phần đuôi gửi đi — clone cả buffer (tới 1.500 event) mỗi lần mở tab là phí.
         let (tail, total): (Vec<Value>, usize) = match self.buffers.get(&k) { Some(all) => (fold_started(&all[all.len().saturating_sub(n)..]).iter().map(for_web).collect(), all.len()), None => (vec![], 0) };
-        let c = self.clients.get_mut(client).unwrap(); c.shown = Some((k, n));
+        let (ep, dropped) = self.buffers.id(&k);
+        let c = self.clients.get_mut(client).unwrap(); c.shown = Some((k, n)); c.head = Some((ep, dropped + total.saturating_sub(n) as u64));
         let mut msg = json!({"type":"sessionSelected","session":s,"events":tail,"workspace":c.workspace,"project":c.project,"older":total.saturating_sub(n)});
         if keep_scroll { msg["keepScroll"] = json!(true); }
         self.post(client, msg);
@@ -740,6 +753,24 @@ impl Hub {
         self.post_scm(client);
         self.report_stale_queue(&s);
         self.replay_perms(client);
+    }
+    /// Chỉ trang cũ hơn liền trước phần client đang có. Gửi lại cả đuôi thì web phải dựng lại toàn bộ DOM (tạo lại
+    /// mọi ảnh) mỗi trang — cuộn lên giật. false = không xác định được ranh giới (buffer bị thay/drain) ⇒ gửi cả đuôi như cũ.
+    fn send_older(&mut self, client: &str) -> bool {
+        let Some(c) = self.clients.get(client) else { return false };
+        let (Some(s), Some((ep, head))) = (c.session.clone(), c.head) else { return false };
+        let k = s.key();
+        let (cur_ep, dropped) = self.buffers.id(&k);
+        let Some(all) = self.buffers.get(&k) else { return false };
+        if cur_ep != ep || head < dropped || head - dropped > all.len() as u64 { return false; }
+        let b = (head - dropped) as usize; let a = b.saturating_sub(PAGE);
+        // `*_started` mà completed đã nằm ở phần client có: client đã vẽ dòng completed rồi — gửi started là thêm dòng treo.
+        let id = |e: &Value| Some((e["type"].as_str()?.rsplit_once('_')?.0.to_string(), e["callId"].as_str().filter(|x| !x.is_empty())?.to_string()));
+        let shown_done: HashSet<(String, String)> = all[b..].iter().filter(|e| e["type"].as_str().map(|t| t.ends_with("_completed")).unwrap_or(false)).filter_map(id).collect();
+        let page: Vec<Value> = fold_started(&all[a..b]).iter().filter(|e| !(e["type"].as_str().map(|t| t.ends_with("_started")).unwrap_or(false) && id(e).map(|x| shown_done.contains(&x)).unwrap_or(false))).map(for_web).collect();
+        let c = self.clients.get_mut(client).unwrap(); c.head = Some((ep, dropped + a as u64));
+        self.post(client, json!({"type":"olderEvents","events":page,"older":a}));
+        true
     }
     // ---------- chip git ----------
     fn git_root_of(&self, client: &str) -> Option<String> {
@@ -797,7 +828,7 @@ impl Hub {
     fn new_draft(&mut self, client: &str, workspace: Workspace, project: Project, provider: String) {
         let (model, effort) = self.defaults(&provider);
         let draft = Draft { workspace: workspace.clone(), project: project.clone(), provider: provider.clone() };
-        if let Some(c) = self.clients.get_mut(client) { *c = Client { tx: c.tx.clone(), session: None, draft: Some(draft), workspace: Some(workspace.clone()), project: Some(project.clone()), model, effort, shown: None }; }
+        if let Some(c) = self.clients.get_mut(client) { *c = Client { tx: c.tx.clone(), session: None, draft: Some(draft), workspace: Some(workspace.clone()), project: Some(project.clone()), model, effort, shown: None, head: None }; }
         self.queues.remove(&format!("draft:{client}"));
         self.post(client, json!({"type":"draftSelected","draft":{"workspace":workspace,"project":project,"provider":provider},"events":[]}));
         self.post_options(client); self.post_queue(client); self.post_scm(client);
@@ -831,7 +862,7 @@ impl Hub {
                 let Some(c) = self.clients.get_mut(client) else { return Ok(()) };
                 if c.session.is_none() { return Ok(()); }
                 if let Some((_, n)) = c.shown.as_mut() { *n += PAGE; }
-                self.push_session(client, true);
+                if !self.send_older(client) { self.push_session(client, true); }
             }
             "openProject" => {
                 let pid = id_ok(&m["projectId"]).unwrap_or_default();

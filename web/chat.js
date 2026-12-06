@@ -174,6 +174,8 @@ function setThinkTokens(n){const e2=$('thinktokens');if(!e2)return;
 function reanchorThinking(at){if(!think.timer)return;const t=Number(at)||Date.now();
   if(!(t>think.at&&Date.now()-t>=0))return;
   think.at=t;$('thinktime').textContent=dur(Date.now()-think.at)}
+{const r=document.documentElement,f=on=>()=>r.classList.toggle('blurred',!on);
+  window.addEventListener('blur',f(false));window.addEventListener('focus',f(true));f(document.hasFocus())()}
 function stopThinking(){if(think.timer){clearInterval(think.timer);think.timer=null}think.key='';setThinkTokens(null);renderTurnSummary()}
 /**
  * Tổng kết lượt CUỐI, tính lại từ chính transcript: không cần host gửi thêm event nào, và mở
@@ -644,12 +646,47 @@ function addEvent(e,into){const m=$('messages');const host=into||m;
   // Tin nhắn của CHÍNH mình thì luôn nhảy xuống — nếu không, gửi lúc đang cuộn lên đọc
   // thì nó nằm dưới màn hình và trông như mất tin.
   autoscroll(m,e.type==='user_message')}
+function olderButton(){const b=el('button','chip older','Load '+Math.min(state.older,80)+' earlier ('+state.older+' hidden)');
+  b.addEventListener('click',loadOlder);return b}
+/**
+ * Trang cũ hơn chèn vào ĐẦU, không renderAll: dựng lại cả transcript mỗi trang là tạo lại mọi ảnh (tải/decode
+ * lại, nháy) và chặn main thread lâu dần theo số trang — cuộn lên giật. Bù cuộn theo độ dời của dòng đầu cũ,
+ * KHÔNG theo scrollHeight: WebKit không có scroll anchoring nhưng Chromium có (tự bù rồi) — cộng scrollHeight
+ * là bù hai lần, nhảy cả màn hình. pendingRows riêng: started treo của trang cũ không được giành chỗ của tool đang chạy.
+ */
+function prependOlder(x){olderPending=false;const m=$('messages'),evs=x.events||[];
+  state.events=evs.concat(state.events);state.older=x.older||0;
+  const frag=document.createDocumentFragment();if(state.older>0)frag.appendChild(olderButton());
+  const live=pendingRows;pendingRows=new Map();try{for(const e of evs)addEvent(e,frag)}finally{pendingRows=live}
+  // Đo TRƯỚC khi gỡ nút cũ — gỡ nút cũng dời nội dung.
+  const old=m.querySelector('.older'),first=old?old.nextElementSibling:m.firstElementChild,y=first?first.getBoundingClientRect().top:0;
+  if(old)m.removeChild(old);m.insertBefore(frag,first);if(first)m.scrollTop+=first.getBoundingClientRect().top-y}
+/**
+ * Báo session khác xong / cần duyệt, như showInformationMessage của extension. Host đã lọc tab đang xem
+ * chính session đó. Desktop: góc dưới phải, nằm TRÊN ô nhập (đè nút gửi là chặn tay đang gõ); cảm ứng: mép trên.
+ * Cùng session báo lại thì thay toast cũ, không chồng.
+ */
+function toast(x){let box=$('toasts');
+  if(!box){box=document.createElement('div');box.id='toasts';document.body.appendChild(box)}
+  if(!TOUCH){const c=document.querySelector('.composer-box');box.style.bottom=(c?Math.max(12,window.innerHeight-c.getBoundingClientRect().top+8):16)+'px'}
+  const key=x.provider+'|'+x.id;
+  for(const o of Array.from(box.children))if(o.dataset.key===key)box.removeChild(o);
+  const t=el('div','toast');t.dataset.key=key;
+  const txt=el('div','toast-text');txt.appendChild(el('div','toast-title',String(x.title||'')));if(x.body)txt.appendChild(el('div','toast-body',String(x.body)));
+  const open=el('button','chip','Open'),close=el('button','toast-x','\u2715');
+  const gone=()=>{clearTimeout(timer);if(t.parentNode)t.parentNode.removeChild(t)};
+  open.addEventListener('click',()=>{gone();vscode.postMessage({type:'openSession',provider:x.provider,id:x.id})});
+  close.addEventListener('click',gone);
+  // Rê chuột vào thì giữ lại — đang định bấm Open mà nó biến mất là tệ nhất.
+  let timer=setTimeout(gone,12000);
+  t.addEventListener('mouseenter',()=>clearTimeout(timer));t.addEventListener('mouseleave',()=>{timer=setTimeout(gone,4000)});
+  t.appendChild(txt);t.appendChild(open);t.appendChild(close);box.appendChild(t);
+  while(box.children.length>4)box.removeChild(box.firstElementChild)}
 function renderAll(){const m=$('messages');m.textContent='';pendingRows=new Map();
   if(!state.events||!state.events.length)m.appendChild(el('div','empty','No messages yet.'));
   else{const frag=document.createDocumentFragment();
-    // Chỉ trang mobile gửi `older` (nó chỉ nhận đuôi transcript); panel không bao giờ thấy nút này.
-    if(state.older>0){const b=el('button','chip older','Load '+Math.min(state.older,80)+' earlier ('+state.older+' hidden)');
-      b.addEventListener('click',loadOlder);frag.appendChild(b)}
+    // Host chỉ gửi đuôi transcript (desktop lẫn mobile); phần trước nằm sau nút này.
+    if(state.older>0)frag.appendChild(olderButton());
     for(const e of state.events)addEvent(e,frag);
     m.appendChild(frag);
     while(m.children.length>1500)m.removeChild(m.firstElementChild);
@@ -667,6 +704,8 @@ window.addEventListener('message',ev=>{const x=ev.data;
     state={session:x.session,draft:null,events:x.events||[],older:x.older||0,workspace:x.workspace,project:x.project,model:state.model,effort:state.effort,scm:state.scm};renderAll();
     // Tải thêm phía trên: giữ nguyên chỗ đang đọc thay vì nhảy xuống đáy như lúc mở session.
     if(x.keepScroll)m.scrollTop=m.scrollHeight-fromEnd;else focusInput()}
+  else if(x.type==='olderEvents')prependOlder(x);
+  else if(x.type==='toast')toast(x);
   else if(x.type==='draftSelected'){state={session:null,draft:x.draft,events:[],workspace:x.draft.workspace,project:x.draft.project,model:state.model,effort:state.effort,scm:state.scm};renderAll();focusInput()}
   else if(x.type==='sessionUpdated'){state.session=x.session;renderHeader()}
   else if(x.type==='event'){
@@ -785,7 +824,9 @@ function addAttachment(p,requestId){const name=String(p).split('/').pop();
 let olderPending=false;
 function loadOlder(){if(olderPending||!(state.older>0))return;olderPending=true;
   const b=document.querySelector('#messages .older');if(b)b.disabled=true;vscode.postMessage({type:'loadOlder'})}
-$('messages').addEventListener('scroll',()=>{const m=$('messages');noteScroll(m);if(m.scrollTop<600)loadOlder()});
+// Trang cũ CHỈ tải khi bấm nút. Tự tải lúc cuộn gần đỉnh = chèn DOM + chỉnh scrollTop giữa cú vuốt quán tính
+// của iOS ⇒ màn hình nhảy, và cuộn nhanh là kéo liền nhiều trang, DOM phình, cả app chậm theo.
+$('messages').addEventListener('scroll',()=>noteScroll($('messages')),{passive:true});
 $('messages').addEventListener('click',e=>{
   const b=e.target.closest('button.path');if(b){vscode.postMessage({type:'openFile',path:b.dataset.path});return}
   const a=e.target.closest('a[data-href]');if(a)vscode.postMessage({type:'openLink',href:a.dataset.href})});

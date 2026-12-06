@@ -45,6 +45,7 @@ function take(){msgs.length=0;}
   await waitFor(x=>x.type==='event'&&x.event.type==='turn_done');
   const done=await waitFor(x=>x.type==='sessionUpdated'&&x.session.status==='done');ok(done.session.usage&&done.session.usage.inputTokens===10,'xong lượt: status done + usage cộng vào');
   ok(msgs.some(x=>x.type==='event'&&x.event.type==='assistant_delta'&&x.event.text==='hello'),'delta stream tới client');
+  {const t=await waitFor(x=>x.type==='toast'&&x.id===sid);ok(/finished/.test(t.title)&&t.provider==='claude','xong lượt: toast tới tab (notify always)')}
   take();await post({type:'sendPrompt',text:'again'});await waitFor(x=>x.type==='sessionUpdated'&&x.session.status==='done');
   ok(fs.readFileSync(log,'utf8').trim().split('\n').length===1,'lượt 2 dùng lại process cũ (không spawn lại)');
   take();await post({type:'sendPrompt',text:'slow one'});await waitFor(x=>x.type==='sessionUpdated'&&x.session.status==='running');
@@ -107,6 +108,13 @@ function take(){msgs.length=0;}
   await fetch(base+'/api/msg?c='+c2,{method:'POST',headers:H,body:JSON.stringify({type:'openSession',provider:'claude',id:sid})});
   await new Promise(r=>setTimeout(r,500));const s2=m2.find(x=>x.type==='sessionSelected');
   ok(s2&&s2.events.filter(e=>e.type==='user_message').length===8,'client thứ 2 mở session thấy đủ 8 tin người dùng (có '+(s2?s2.events.filter(e=>e.type==='user_message').length:0)+')');
+  {for(let i=0;i<30;i++){take();await post({type:'sendPrompt',text:'pg'+i});await waitFor(x=>x.type==='sessionUpdated'&&x.session.status==='done')}
+    take();await post({type:'openSession',provider:'claude',id:sid});const s0=await waitFor(x=>x.type==='sessionSelected');
+    take();await post({type:'loadOlder'});const o=await waitFor(x=>x.type==='olderEvents');
+    const pg=evs=>evs.filter(e=>e.type==='user_message'&&/^pg\d+$/.test(e.text)).map(e=>+e.text.slice(2));
+    const all=pg(o.events).concat(pg(s0.events));
+    ok(s0.older>0&&s0.events.length<=80&&o.older<s0.older&&!msgs.some(x=>x.type==='sessionSelected'),'loadOlder → chỉ gửi trang trước (olderEvents), không gửi lại cả đuôi');
+    ok(all.length===new Set(all).size&&all.every((n,i)=>i===0||n===all[i-1]+1),'trang cũ nối liền đuôi: không trùng, không hổng')}
   rd2.cancel().catch(()=>{});
   // ---------- thao tác session / project ----------
   take();await post({type:'renameSession',provider:'claude',id:sid,name:'  Tên   mới '});const rn=await waitFor(x=>x.type==='sessionUpdated'&&x.session.name);

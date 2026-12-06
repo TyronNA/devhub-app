@@ -204,7 +204,10 @@ button#send:disabled{opacity:.35;cursor:default}
 .perm .phint{color:var(--vscode-descriptionForeground);font-size:13.5px;margin:2px 0}
 #thinking{display:flex;align-items:center;gap:8px;padding:0 4px 8px;font-size:15px;color:var(--accent)}
 #thinking[hidden]{display:none}
-#spinner{width:13px;height:13px;flex:none;display:inline-flex;animation:spin 1.5s linear infinite}
+/* steps(8): ~5 khung/s thay vì vẽ lại mỗi refresh — xoay mượt giữ WebKit vẽ 60–120 khung/s suốt
+   lượt (đo: devhub 60% CPU khi cửa sổ hiện, 3% khi ẩn). Mất focus thì dừng hẳn, đồng hồ vẫn nhảy. */
+#spinner{width:13px;height:13px;flex:none;display:inline-flex;animation:spin 1.5s steps(8) infinite}
+html.blurred #spinner{animation-play-state:paused}
 #spinner svg{width:13px;height:13px}
 @keyframes spin{to{transform:rotate(360deg)}}
 #thinkword{font-weight:600;flex:none}
@@ -301,3 +304,16 @@ button#send:disabled{opacity:.35;cursor:default}
 }
 
 .media-gone{display:inline-block;margin:4px 0;padding:3px 8px;border:1px dashed var(--vscode-panel-border,#555);border-radius:4px;font-size:11px;opacity:.7;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Toast báo session khác: bottom do JS đặt theo ô nhập (desktop); cảm ứng ghim mép trên, tránh tai thỏ. */
+#toasts{position:fixed;right:16px;bottom:16px;z-index:50;display:flex;flex-direction:column;gap:8px;align-items:flex-end;pointer-events:none}
+@media (hover:none){#toasts{top:calc(env(safe-area-inset-top) + 8px);bottom:auto!important;left:8px;right:8px;align-items:stretch}}
+.toast{pointer-events:auto;display:flex;align-items:center;gap:10px;max-width:380px;padding:9px 10px 9px 12px;border-radius:8px;background:var(--vscode-notifications-background,var(--vscode-editorWidget-background,var(--vscode-editor-background)));color:var(--vscode-notifications-foreground,var(--vscode-editor-foreground));border:1px solid var(--vscode-notifications-border,var(--vscode-panel-border));box-shadow:0 4px 18px rgba(0,0,0,.35);animation:toastIn .16s ease-out}
+@media (hover:none){.toast{max-width:none}}
+.toast-text{flex:1;min-width:0}
+.toast-title{font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.toast-body{font-size:13px;opacity:.7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.toast .chip{flex:none;background:var(--accent-soft);color:var(--accent);border-color:var(--accent)}
+.toast-x{flex:none;background:none;border:0;color:inherit;opacity:.55;cursor:pointer;font-size:14px;padding:2px 4px}
+.toast-x:hover{opacity:1}
+@keyframes toastIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){.toast{animation:none}}
