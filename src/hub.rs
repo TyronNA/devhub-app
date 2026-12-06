@@ -83,7 +83,7 @@ struct CTurn { provider: String, sid: String, pid: Option<u32>, compact: bool, c
 #[derive(Default)]
 struct Buffers { m: HashMap<String, Vec<Value>>, order: VecDeque<String>, ids: HashMap<String, (u64, u64)>, next: u64 }
 impl Buffers {
-    fn touch(&mut self, k: &str) { self.order.retain(|x| x != k); self.order.push_back(k.into()); while self.order.len() > MAX_BUFFERED_SESSIONS { if let Some(o) = self.order.pop_front() { self.m.remove(&o); } } }
+    fn touch(&mut self, k: &str) { self.order.retain(|x| x != k); self.order.push_back(k.into()); while self.order.len() > MAX_BUFFERED_SESSIONS { if let Some(o) = self.order.pop_front() { self.m.remove(&o); self.ids.remove(&o); } } }
     fn get(&mut self, k: &str) -> Option<&Vec<Value>> { if self.m.contains_key(k) { self.touch(k); } self.m.get(k) }
     fn set(&mut self, k: &str, mut v: Vec<Value>) { if v.len() > MAX_EVENTS { v.drain(..v.len() - MAX_EVENTS); } self.m.insert(k.into(), v); self.next += 1; self.ids.insert(k.into(), (self.next, 0)); self.touch(k); }
     fn id(&mut self, k: &str) -> (u64, u64) { let n = &mut self.next; *self.ids.entry(k.into()).or_insert_with(|| { *n += 1; (*n, 0) }) }

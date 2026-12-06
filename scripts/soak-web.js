@@ -48,7 +48,8 @@ let base;const ready=new Promise(r=>srv.stderr.on('data',d=>{const m=/http:\/\/1
     await ev(`new Promise(r=>{const id=${JSON.stringify(s.nativeSessionId)};const on=e=>{const x=e.data;if(x&&x.type==='sessionSelected'&&x.session&&x.session.nativeSessionId===id){window.removeEventListener('message',on);requestAnimationFrame(()=>r());}};
       window.addEventListener('message',on);setTimeout(r,5000);acquireVsCodeApi().postMessage({type:'openSession',provider:${JSON.stringify(s.provider)},id});})`);
     const r=await ev(`(async()=>{const im=[...document.querySelectorAll('#messages img')];for(const i of im){i.scrollIntoView();await new Promise(r=>setTimeout(r,60));}
-      const t0=Date.now();while(im.some(i=>!i.complete)&&Date.now()-t0<5000)await new Promise(r=>setTimeout(r,100));
+      // Lướt 60 ms rồi đi thì ảnh lazy nằm khuất có thể chưa bao giờ được tải — đứng lại ở từng ảnh chưa xong mới đếm là hỏng.
+      for(const i of im.filter(i=>!i.complete)){i.scrollIntoView();const t0=Date.now();while(!i.complete&&Date.now()-t0<3000)await new Promise(r=>setTimeout(r,100));}
       return {gone:document.querySelectorAll('#messages .media-gone').length,n:im.length,bad:await Promise.all(im.filter(i=>i.isConnected&&(!i.complete||!i.naturalWidth)).map(async i=>{const u=i.getAttribute('src');let st='?';try{st=(await fetch(u)).status}catch(e){st='fetch-fail'}const q=new URL(u,location.href).searchParams;let f=q.get('f');if(!f&&q.get('p')){try{f=decodeURIComponent(escape(atob(q.get('p').replace(/-/g,'+').replace(/_/g,'/'))))}catch(e){f='?'}}return st+' '+f;}))};})()`);
     imgs+=r.n;gone+=r.gone;broken.push(...r.bad.map(b=>s.nativeSessionId.slice(0,8)+' '+b));
   }
