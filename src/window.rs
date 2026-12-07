@@ -61,7 +61,8 @@ pub fn run(url: String, origin: String, on_focus: impl Fn(bool) + 'static, runni
     let o = origin.clone();
     let _webview = WebViewBuilder::new()
         .with_url(url)
-        .with_devtools(cfg!(debug_assertions))
+        // Bật cả bản release: rò bộ nhớ đồ hoạ chỉ hiện sau hàng giờ dùng thật, soi bằng Safari › Develop › Layers.
+        .with_devtools(true)
         // Trang xác nhận "vẫn thoát" qua window.ipc — chỉ cửa sổ này có, điện thoại không thoát được app.
         .with_ipc_handler({ let p = event_loop.create_proxy(); move |r| { if r.body() == "quit-now" { let _ = p.send_event(Ui::QuitNow); } } })
         .with_new_window_req_handler(move |u, _| { open_external(&o, &u); NewWindowResponse::Deny })
