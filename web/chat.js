@@ -331,7 +331,18 @@ function scmBar(added,removed){
   for(let i=0;i<5;i++)bar.appendChild(el('span','sq'+(i<g?' add':i<g+r?' del':'')));
   return bar;
 }
+/**
+ * Gọi sau MỌI event, mà phần dưới dựng lại SVG/chip/tooltip quota dù không gì đổi ⇒ WebKit vẽ lại cả
+ * document vài lần/giây lúc đang stream (đo: 96k paint sau 4 giờ), và WKWebView không nhả hết surface
+ * của những lần vẽ đó (1,1 GB đồ hoạ ngoài cây layer). Cùng chữ ký thì bỏ qua; phút nằm trong chữ ký
+ * để đếm ngược cache/quota vẫn nhích.
+ */
+let headKey='';
 function renderHeader(){const s=state.session,d=state.draft,p=(s&&s.provider)||(d&&d.provider);
+  const key=JSON.stringify([s,d&&[d.provider,d.workspace&&d.workspace.id,d.project&&d.project.id],state.workspace&&state.workspace.id,
+    state.project&&state.project.id,state.model,state.effort,state.slash,state.scm,Math.floor(Date.now()/60000)]);
+  if(key===headKey){if(s&&s.status==='running')startThinking();return}
+  headKey=key;
   const pv=$('provider');pv.textContent='';
   if(p){pv.appendChild(mark(p,p==='planner'?18:14));pv.title='Provider: '+providerName(p)+' \u2014 click to change';pv.classList.add('iconly')}
   else{pv.appendChild(el('span',null,'Dev Hub'));pv.classList.remove('iconly');pv.title='Change provider'}
