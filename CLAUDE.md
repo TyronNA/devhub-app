@@ -4,6 +4,8 @@ Dev Hub as a standalone Rust app (`~/Applications/Dev Hub.app`): one binary = HT
 the chat protocol + a native `tao` window embedding Chromium (CEF) loading that page. The phone opens the same page on
 port **39643**. It replaced the VS Code extension `~/Projects/devhub-vscode` (retired 2026-12-04,
 port 39642). `README.md` maps every file — read it first. Shipping → skill `release`.
+The desktop side must stay a native app with its own window, icon and menu. Owner's call: never propose opening it in
+a Chrome/`--app`/browser window. Swapping the engine (CEF/Electron) is fine if the result is still a bundled app.
 
 ## Commands
 
