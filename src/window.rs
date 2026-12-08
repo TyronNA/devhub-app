@@ -20,7 +20,7 @@ fn open_external(origin: &str, url: &str) {
     let _ = std::process::Command::new(opener).arg(target).spawn();
 }
 
-pub enum Ui { Open(String), Show, Quit, QuitNow, MemCheck, Respawn }
+pub enum Ui { Open(String), Show, Quit, QuitNow, MemCheck, Respawn, Drag, Zoom }
 
 /// WKWebView rò surface đồ hoạ trong tiến trình WebContent (đo: ~300 MB/giờ lúc chat stream, 1,5 GB sau nửa ngày ⇒
 /// cuộn lag); reload trang KHÔNG nhả (đo 1009→983 MB), chỉ chết tiến trình mới nhả — lỗi WebKit, app khác cũng dính
@@ -79,7 +79,13 @@ pub fn run(url: String, origin: String, on_focus: impl Fn(bool) + 'static, runni
         menu.init_for_nsapp();
         menu
     };
-    let window = WindowBuilder::new().with_title("Dev Hub").with_inner_size(LogicalSize::new(1080.0, 820.0)).with_min_inner_size(LogicalSize::new(380.0, 480.0))
+    let window = WindowBuilder::new().with_title("Dev Hub").with_inner_size(LogicalSize::new(1080.0, 820.0)).with_min_inner_size(LogicalSize::new(380.0, 480.0));
+    // Thanh tiêu đề trong suốt, trang phủ tới mép trên như VS Code; WKWebView nuốt chuột ở vùng đó nên kéo cửa sổ
+    // phải đi qua ipc "drag" (bridge.js). Nút đèn dời xuống giữa header của trang.
+    #[cfg(target_os = "macos")]
+    let window = { use tao::platform::macos::WindowBuilderExtMacOS;
+        window.with_titlebar_transparent(true).with_title_hidden(true).with_fullsize_content_view(true) };
+    let window = window
         .build(&event_loop).expect("không tạo được cửa sổ");
     // Fullscreen native luôn tự ẩn menu bar (presentation options do hệ thống đề xuất, tao chuyền nguyên) ⇒ bỏ hẳn:
     // FullScreenNone biến nút xanh thành zoom — cửa sổ phủ màn hình mà menu bar + Dock vẫn đứng yên.
@@ -87,6 +93,12 @@ pub fn run(url: String, origin: String, on_focus: impl Fn(bool) + 'static, runni
     { use tao::platform::macos::WindowExtMacOS; use objc2::{msg_send, runtime::AnyObject};
       let w = window.ns_window() as *mut AnyObject;
       unsafe { let b: usize = msg_send![w, collectionBehavior]; let _: () = msg_send![w, setCollectionBehavior: (b & !(1 << 7)) | (1 << 9)]; } }
+    // Toolbar rỗng kiểu Unified: thanh tiêu đề cao ~52px, AppKit tự căn nút đèn giữa — `with_traffic_light_inset`
+    // không dời được trục y trên macOS 26 (đo: y=14 hay 28 vẫn một chỗ).
+    #[cfg(target_os = "macos")]
+    { use tao::platform::macos::WindowExtMacOS; use objc2::{msg_send, class, runtime::AnyObject};
+      let w = window.ns_window() as *mut AnyObject;
+      unsafe { let tb: *mut AnyObject = msg_send![class!(NSToolbar), new]; let _: () = msg_send![w, setToolbar: tb]; let _: () = msg_send![w, setToolbarStyle: 3isize]; } }
     let o = origin.clone();
     let home = format!("{origin}/");
     let _webview = WebViewBuilder::new()
@@ -94,7 +106,7 @@ pub fn run(url: String, origin: String, on_focus: impl Fn(bool) + 'static, runni
         // Bật cả bản release: rò bộ nhớ đồ hoạ chỉ hiện sau hàng giờ dùng thật, soi bằng Safari › Develop › Layers.
         .with_devtools(true)
         // Trang xác nhận "vẫn thoát" qua window.ipc — chỉ cửa sổ này có, điện thoại không thoát được app.
-        .with_ipc_handler({ let p = event_loop.create_proxy(); move |r| { if r.body() == "quit-now" { let _ = p.send_event(Ui::QuitNow); } } })
+        .with_ipc_handler({ let p = event_loop.create_proxy(); move |r| { let _ = p.send_event(match r.body().as_str() { "quit-now" => Ui::QuitNow, "drag" => Ui::Drag, "zoom" => Ui::Zoom, _ => return }); } })
         .with_new_window_req_handler(move |u, _| { open_external(&o, &u); NewWindowResponse::Deny })
         // Trang lạ không được chiếm cửa sổ (link markdown bấm thẳng, không qua window.open).
         .with_navigation_handler(move |u| { if u.starts_with(&origin) || u.starts_with("about:") { true } else { open_external(&origin, &u); false } })
@@ -139,6 +151,8 @@ pub fn run(url: String, origin: String, on_focus: impl Fn(bool) + 'static, runni
                 else { show(&window); let _ = _webview.evaluate_script(&format!("window.devhubConfirmQuit&&window.devhubConfirmQuit({n})")); }
             }
             Event::UserEvent(Ui::QuitNow) => *flow = ControlFlow::Exit,
+            Event::UserEvent(Ui::Drag) => { let _ = window.drag_window(); }
+            Event::UserEvent(Ui::Zoom) => window.set_maximized(!window.is_maximized()),
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => { window.set_visible(false); away.get_or_insert_with(std::time::Instant::now); on_focus(false); }
             // Mọi đường thoát (⌘Q, Dock Quit, logout = `terminate:`) đều đi qua đây: tắt êm ở MỘT chỗ.
             Event::LoopDestroyed => { if let Some(f) = on_exit.take() { f(); } }

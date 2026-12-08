@@ -947,6 +947,16 @@
     if(!isDesk()&&e.key==='Enter'&&e.target&&e.target.id==='input')e.stopImmediatePropagation();
   },true);
   if(isDesk()){document.documentElement.classList.add('desk');document.body.classList.add('desk');}
+  // Cửa sổ app: thanh tiêu đề trong suốt (window.rs) ⇒ trang tự làm vùng kéo. Chỉ chỗ trống của các thanh trên cùng;
+  // bấm đúp = zoom như thanh tiêu đề thật.
+  if(isDesk()&&window.ipc&&window.ipc.postMessage){
+    document.documentElement.classList.add('ntb');
+    document.addEventListener('mousedown',function(e){
+      var t=e.target; if(e.button!==0||!t||!t.closest)return;
+      if(!t.closest('header,#tabs,body.docked .drawer-box .sheet-head')||t.closest('button,input,textarea,select,a,.tab'))return;
+      e.preventDefault(); window.ipc.postMessage(e.detail===2?'zoom':'drag');
+    });
+  }
   (function(){
     var left=document.querySelector('header .left');if(!left)return;
     var b=document.createElement('button');b.id='dock';b.className='chip ghost';b.textContent='\u2630';b.title='Toggle sidebar (\u2318B)';

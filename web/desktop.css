@@ -50,3 +50,8 @@ body:not(.desk) #tabs{display:none}
 .tab-x:hover{background:rgba(128,128,128,.25)}
 .prov-ic{display:block;flex:0 0 auto}
 .tab-ic{display:flex;align-items:center}
+/* Cửa sổ app (html.ntb): ba nút đèn nằm đè góc trái trên ⇒ chừa 94px cho thanh đang ở góc đó. */
+html.ntb body.docked .drawer-box .sheet-head{padding-left:94px}
+html.ntb body:not(.docked) header,html.ntb body:not(.docked) #tabs:not(:empty){padding-left:94px}
+html.ntb body:not(.docked) #tabs:not(:empty)+header{padding-left:12px}
+html.ntb header,html.ntb .drawer-box .sheet-head{user-select:none;-webkit-user-select:none}
