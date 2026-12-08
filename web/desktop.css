@@ -55,3 +55,6 @@ html.ntb body.docked .drawer-box .sheet-head{padding-left:94px}
 html.ntb body:not(.docked) header,html.ntb body:not(.docked) #tabs:not(:empty){padding-left:94px}
 html.ntb body:not(.docked) #tabs:not(:empty)+header{padding-left:12px}
 html.ntb header,html.ntb .drawer-box .sheet-head{user-select:none;-webkit-user-select:none}
+/* Fullscreen (window.rs gắn html.fs): không còn nút đèn ⇒ trả lề về như thường. */
+html.ntb.fs body.docked .drawer-box .sheet-head{padding-left:16px}
+html.ntb.fs body:not(.docked) header,html.ntb.fs body:not(.docked) #tabs:not(:empty){padding-left:12px}

@@ -59,12 +59,6 @@ pub fn run(url: String, origin: String, on_focus: impl Fn(bool) + 'static, runni
         window.with_titlebar_transparent(true).with_title_hidden(true).with_fullsize_content_view(true) };
     let window = window
         .build(&event_loop).expect("không tạo được cửa sổ");
-    // Fullscreen native luôn tự ẩn menu bar (presentation options do hệ thống đề xuất, tao chuyền nguyên) ⇒ bỏ hẳn:
-    // FullScreenNone biến nút xanh thành zoom — cửa sổ phủ màn hình mà menu bar + Dock vẫn đứng yên.
-    #[cfg(target_os = "macos")]
-    { use tao::platform::macos::WindowExtMacOS; use objc2::{msg_send, runtime::AnyObject};
-      let w = window.ns_window() as *mut AnyObject;
-      unsafe { let b: usize = msg_send![w, collectionBehavior]; let _: () = msg_send![w, setCollectionBehavior: (b & !(1 << 7)) | (1 << 9)]; } }
     // Toolbar rỗng kiểu Unified: thanh tiêu đề cao ~52px, AppKit tự căn nút đèn giữa — `with_traffic_light_inset`
     // không dời được trục y trên macOS 26 (đo: y=14 hay 28 vẫn một chỗ).
     #[cfg(target_os = "macos")]
@@ -120,6 +114,16 @@ pub fn run(url: String, origin: String, on_focus: impl Fn(bool) + 'static, runni
             Event::UserEvent(Ui::DevTools) => slot.devtools(),
             Event::UserEvent(Ui::Drag) => { let _ = window.drag_window(); }
             Event::UserEvent(Ui::Zoom) => window.set_maximized(!window.is_maximized()),
+            // Fullscreen: nút đèn ẩn ⇒ trang bỏ lề 94px chừa cho chúng (desktop.css, html.fs). NSWindowStyleMaskFullScreen = 1<<14.
+            #[cfg(target_os = "macos")]
+            Event::WindowEvent { event: WindowEvent::Resized(_), .. } => {
+                use tao::platform::macos::WindowExtMacOS; use objc2::{msg_send, runtime::AnyObject};
+                let w = window.ns_window() as *mut AnyObject;
+                let fs = unsafe { let m: usize = msg_send![w, styleMask]; m & (1 << 14) != 0 };
+                // Toolbar rỗng (chỉ để căn nút đèn) thành dải xám 52px đè header khi fullscreen ⇒ ẩn nó đi.
+                unsafe { let tb: *mut AnyObject = msg_send![w, toolbar]; if !tb.is_null() { let _: () = msg_send![tb, setVisible: !fs]; } }
+                slot.eval(&format!("document.documentElement.classList.toggle('fs',{fs})"));
+            }
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => { window.set_visible(false); on_focus(false); }
             // Mọi đường thoát (⌘Q, Dock Quit, logout = `terminate:`) đều đi qua đây: tắt êm ở MỘT chỗ.
             Event::LoopDestroyed => { if let Some(f) = on_exit.take() { f(); } if cef.is_some() { crate::chromium::quit(&slot); } }
