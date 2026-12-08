@@ -78,6 +78,16 @@ pub fn create(view: *mut std::ffi::c_void, w: i32, h: i32, url: &str, origin: St
     browser_host_create_browser(Some(&wi), Some(&mut client), Some(&CefString::from(url)), Some(&BrowserSettings::default()), None, None) == 1
 }
 
+/// Chromium 158 chưa có bản vá crbug.com/577708579: cửa sổ mất key (khoá màn hình, chuyển app) lúc ô password đang
+/// focus thì SetActive bỏ qua SetTextInputActive(false) vì HasFocus() đã false ⇒ Secure Input bật mãi, macOS chặn mọi
+/// bộ gõ và ép ABC toàn máy tới khi tắt app. Mất key ⇒ trả hết lượt bật của process này. Bộ đếm tính riêng từng
+/// process: gọi dư bị từ chối (-50), không đụng app khác (đo 2026-12-08).
+pub fn release_secure_input() {
+    #[link(name = "Carbon", kind = "framework")]
+    unsafe extern "C" { fn DisableSecureEventInput() -> i32; }
+    for _ in 0..16 { if unsafe { DisableSecureEventInput() } != 0 { break } }
+}
+
 /// Đóng browser rồi shutdown CEF — bơm loop tới khi on_before_close báo xong (tối đa ~2 s), không xong thì bỏ
 /// qua shutdown: process sắp thoát, helper tự chết theo cha.
 pub fn quit(slot: &Slot) {

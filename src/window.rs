@@ -98,7 +98,7 @@ pub fn run(url: String, origin: String, on_focus: impl Fn(bool) + 'static, runni
             Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
                 if pump.is_some_and(|t| t <= std::time::Instant::now()) { pump = None; ::cef::do_message_loop_work(); }
             }
-            Event::WindowEvent { event: WindowEvent::Focused(f), .. } => on_focus(f),
+            Event::WindowEvent { event: WindowEvent::Focused(f), .. } => { if !f && cef.is_some() { crate::chromium::release_secure_input(); } on_focus(f) }
             Event::UserEvent(Ui::Open(k)) => {
                 show(&window);
                 // Chỉ chuyền "provider|id" dạng JSON string: không bao giờ ghép chuỗi thô vào JS.
