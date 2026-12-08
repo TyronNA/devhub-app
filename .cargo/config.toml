@@ -1,0 +1,3 @@
+# CEF (~300 MB) tải một lần vào .cef/<phiên bản>/ của repo, không phải mỗi profile build một bản trong target/.
+[env]
+CEF_PATH = { value = ".cef", relative = true }

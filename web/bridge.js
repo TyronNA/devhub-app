@@ -8,6 +8,9 @@
  * dựng sheet chọn, rồi gửi giá trị ĐÃ chọn cho server.
  */
 (function(){
+  // Cửa sổ app (Chromium/CEF, UA có DevHubDesk) không có window.ipc như wry: gửi qua window.open('devhub-ipc:…'),
+  // phía Rust chặn ở on_before_popup. Điện thoại/trình duyệt thường không có UA này ⇒ không có ipc.
+  if(!window.ipc&&/DevHubDesk/.test(navigator.userAgent))window.ipc={postMessage:function(m){window.open('devhub-ipc:'+m,'_blank');}};
   var clientId=null, outbox=[], sse=null, retry=0, restoring=null, restorePhase='', restoreProjectId=null;
   var lastProjectId=null;
   /** Session đang mở, dạng `provider|id` — chỉ dùng để tô dòng đang xem trong drawer. */

@@ -3,7 +3,8 @@
 One lightweight window for Claude Code and Codex sessions across many repos — and the same page on your phone.
 
 - **One binary** (Rust): an HTTP server that speaks the chat protocol, plus a native window
-  (`tao` + `wry`, the layers under Tauri) that loads that page in the OS WebView.
+  (`tao` + Chromium via CEF) that loads that page. WKWebView leaked graphics memory (~300 MB/h while
+  streaming, only freed by killing its WebContent process), so the window embeds Chromium instead.
 - **One UI** for desktop and phone: `web/chat.js` renders the transcript, `web/bridge.js` carries it
   over SSE (down) and POST (up). The phone logs in with a passcode; the desktop window gets a
   one-time loopback key.
@@ -11,21 +12,21 @@ One lightweight window for Claude Code and Codex sessions across many repos — 
   per turn; Codex assigns the session id mid-stream, so the hub rekeys the session from a
   `pending:` placeholder. Compaction goes through `codex app-server` — `/compact` sent to `exec`
   is only a prompt.
-- **No Node, no Electron, no VS Code.** Measured on macOS (2026-12-04, idle, real data):
-  156 MB for the app process plus at most 129 MB of WebKit helpers, against 1,354 MB across the
-  15 processes of the VS Code window it replaced. The `claude`/`codex` CLI processes cost the same
+- **No Node, no Electron, no VS Code.** Measured on macOS (2026-12-08, fresh window, debug build):
+  257 MB across the app and its Chromium helpers, against 1,083 MB across the 12 processes of
+  VS Code. The bundle is ~300 MB, almost all of it the CEF framework. The `claude`/`codex` CLI processes cost the same
   either way (~200–400 MB each, reclaimed after `idleMinutes`).
 
 ## Run
 
 ```bash
-cargo build --release
-./target/release/devhub            # window
+cargo build --release              # first build downloads CEF (~300 MB) into .cef/ (CEF_PATH, .cargo/config.toml)
 ./target/release/devhub --headless # server only (phone / remote)
 
-scripts/bundle-macos.sh            # dist/Dev Hub.app + zip, signed (see below)
+scripts/bundle-macos.sh            # dist/Dev Hub.app + zip, signed (see below) — the window needs the bundle:
+                                   # CEF loads from Contents/Frameworks, helpers are `devhub Helper (…).app`
+DEBUG=1 scripts/bundle-macos.sh    # same from the debug build, to try the window quickly
 INSTALL=1 scripts/bundle-macos.sh  # …and copy into ~/Applications
-UNIVERSAL=1 scripts/bundle-macos.sh  # arm64 + x86_64 (needs the x86_64 rustup target)
 scripts/launch-agent.sh install    # LaunchAgent: start at login, relaunch after a crash
 ```
 
@@ -66,7 +67,9 @@ src/config.rs    config.json + one-time import of the extension's settings
 src/claude/      process (one long-lived CLI per session), stream-json parser, history scan, accounts
 src/codex/       exec per turn + app-server compaction, live/rollout parsers, history scan, model catalog
 src/main.rs      login-shell PATH, log file, hand-over to a running copy, graceful shutdown
-src/window.rs    native window, × hides, ⌘Q asks while running, Edit menu (WKWebView has no Cmd+C/V without one)
+src/window.rs    native window, × hides, ⌘Q asks while running, Edit menu (Cmd+C/V go through it), Developer Tools
+src/chromium.rs  CEF: init + message pump on tao's loop, NSApp patched for CrAppProtocol, `devhub-ipc:` popups
+src/bin/devhub-helper.rs  Chromium child processes (GPU, renderer, network) — copied into the 4 helper apps
 src/notify.rs    system notifications as Dev Hub itself; clicking one opens that chat
 src/git.rs       git chip: dirty files vs HEAD, ahead/behind upstream
 src/ports.rs     listening TCP ports grouped by project (lsof)

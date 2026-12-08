@@ -1,7 +1,7 @@
 # CLAUDE.md
 
 Dev Hub as a standalone Rust app (`~/Applications/Dev Hub.app`): one binary = HTTP server speaking
-the chat protocol + a native `tao`/`wry` window loading that page. The phone opens the same page on
+the chat protocol + a native `tao` window embedding Chromium (CEF) loading that page. The phone opens the same page on
 port **39643**. It replaced the VS Code extension `~/Projects/devhub-vscode` (retired 2026-12-04,
 port 39642). `README.md` maps every file — read it first. Shipping → skill `release`.
 
@@ -10,6 +10,7 @@ port 39642). `README.md` maps every file — read it first. Shipping → skill `
 ```bash
 cargo build && cargo test                     # debug build + unit tests in src/**
 node tests/e2e/run.js target/debug/devhub     # real binary + fake claude/codex over HTTP
+DEBUG=1 scripts/bundle-macos.sh               # try the window: target/debug/devhub alone has no Chromium
 ```
 
 ## Traps

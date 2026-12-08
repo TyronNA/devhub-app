@@ -18,10 +18,11 @@ sha2 = "0.11.3"
 tao = "0.38.0"
 tokio = { version = "1.54.1", features = ["full"] }
 uuid = { version = "1.29.3", features = ["v4"] }
-wry = { version = "0.58.2", features = ["devtools"] }
 
-# Thông báo của chính app (UNUserNotificationCenter). Các crate này đã có trong lock qua tao/wry.
+# Thông báo của chính app (UNUserNotificationCenter). Các crate này đã có trong lock qua tao.
+# cef: Chromium Embedded — build.rs của cef-dll-sys tải bản CEF đúng phiên bản vào CEF_PATH (.cargo/config.toml).
 [target.'cfg(target_os = "macos")'.dependencies]
+cef = { version = "=158.1.0", default-features = false }
 block2 = "0.6.2"
 objc2 = "0.6.5"
 objc2-foundation = { version = "0.3.2", features = ["NSString", "NSBundle", "NSError"] }

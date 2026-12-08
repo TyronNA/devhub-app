@@ -12,6 +12,8 @@ mod vpn;
 mod server;
 mod store;
 mod window;
+#[cfg(target_os = "macos")]
+mod chromium;
 mod notify;
 
 use std::net::SocketAddr;
