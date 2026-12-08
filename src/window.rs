@@ -81,6 +81,12 @@ pub fn run(url: String, origin: String, on_focus: impl Fn(bool) + 'static, runni
     };
     let window = WindowBuilder::new().with_title("Dev Hub").with_inner_size(LogicalSize::new(1080.0, 820.0)).with_min_inner_size(LogicalSize::new(380.0, 480.0))
         .build(&event_loop).expect("không tạo được cửa sổ");
+    // Fullscreen native luôn tự ẩn menu bar (presentation options do hệ thống đề xuất, tao chuyền nguyên) ⇒ bỏ hẳn:
+    // FullScreenNone biến nút xanh thành zoom — cửa sổ phủ màn hình mà menu bar + Dock vẫn đứng yên.
+    #[cfg(target_os = "macos")]
+    { use tao::platform::macos::WindowExtMacOS; use objc2::{msg_send, runtime::AnyObject};
+      let w = window.ns_window() as *mut AnyObject;
+      unsafe { let b: usize = msg_send![w, collectionBehavior]; let _: () = msg_send![w, setCollectionBehavior: (b & !(1 << 7)) | (1 << 9)]; } }
     let o = origin.clone();
     let home = format!("{origin}/");
     let _webview = WebViewBuilder::new()
