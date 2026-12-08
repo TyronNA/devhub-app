@@ -20,7 +20,30 @@ fn open_external(origin: &str, url: &str) {
     let _ = std::process::Command::new(opener).arg(target).spawn();
 }
 
-pub enum Ui { Open(String), Show, Quit, QuitNow }
+pub enum Ui { Open(String), Show, Quit, QuitNow, MemCheck, Respawn }
+
+/// WKWebView rò surface đồ hoạ trong tiến trình WebContent (đo: ~300 MB/giờ lúc chat stream, 1,5 GB sau nửa ngày ⇒
+/// cuộn lag); reload trang KHÔNG nhả (đo 1009→983 MB), chỉ chết tiến trình mới nhả — lỗi WebKit, app khác cũng dính
+/// (monocode #1171). Nên vượt ngưỡng lúc cửa sổ không dùng thì giết WebContent rồi load lại: WebKit tự dựng tiến trình mới.
+#[cfg(target_os = "macos")]
+mod recycle {
+    use objc2::{msg_send, sel};
+    /// Footprint TỔNG (đồ hoạ + malloc); bản mới ~400 MB, đồ hoạ ~600 MB ≈ tổng ~1,15 GB.
+    pub const LIMIT: u64 = 1200 << 20;
+    pub const IDLE: std::time::Duration = std::time::Duration::from_secs(180);
+    unsafe extern "C" { fn proc_pid_rusage(pid: i32, flavor: i32, buf: *mut u64) -> i32; fn kill(pid: i32, sig: i32) -> i32; }
+    /// `_webProcessIdentifier` là SPI (có từ macOS 10.11) — hỏi `respondsToSelector:` trước, gửi selector lạ là abort.
+    pub fn pid(wv: &wry::WebView) -> Option<i32> {
+        use wry::WebViewExtMacOS;
+        let w = wv.webview();
+        let ok: bool = unsafe { msg_send![&*w, respondsToSelector: sel!(_webProcessIdentifier)] };
+        let p: i32 = if ok { unsafe { msg_send![&*w, _webProcessIdentifier] } } else { 0 };
+        (p > 0).then_some(p)
+    }
+    /// rusage_info_v0: uuid (2×u64) rồi 7 trường u64 ⇒ `ri_phys_footprint` ở u64 thứ 9 — đúng số `footprint` in ra.
+    pub fn footprint(pid: i32) -> Option<u64> { let mut b = [0u64; 40]; (unsafe { proc_pid_rusage(pid, 0, b.as_mut_ptr()) } == 0).then_some(b[9]) }
+    pub fn kill9(pid: i32) { unsafe { kill(pid, 9); } }
+}
 /// Hàm gọi từ thread khác để đưa cửa sổ lên (bản thứ hai của app mở ra thì gọi cái này rồi thoát).
 pub type Shower = Box<dyn Fn() + Send + Sync>;
 
@@ -59,6 +82,7 @@ pub fn run(url: String, origin: String, on_focus: impl Fn(bool) + 'static, runni
     let window = WindowBuilder::new().with_title("Dev Hub").with_inner_size(LogicalSize::new(1080.0, 820.0)).with_min_inner_size(LogicalSize::new(380.0, 480.0))
         .build(&event_loop).expect("không tạo được cửa sổ");
     let o = origin.clone();
+    let home = format!("{origin}/");
     let _webview = WebViewBuilder::new()
         .with_url(url)
         // Bật cả bản release: rò bộ nhớ đồ hoạ chỉ hiện sau hàng giờ dùng thật, soi bằng Safari › Develop › Layers.
@@ -70,11 +94,33 @@ pub fn run(url: String, origin: String, on_focus: impl Fn(bool) + 'static, runni
         .with_navigation_handler(move |u| { if u.starts_with(&origin) || u.starts_with("about:") { true } else { open_external(&origin, &u); false } })
         .build(&window).expect("không tạo được webview");
     let mut on_exit = Some(on_exit);
+    #[cfg(target_os = "macos")]
+    { let p = event_loop.create_proxy(); std::thread::spawn(move || loop { std::thread::sleep(std::time::Duration::from_secs(60)); if p.send_event(Ui::MemCheck).is_err() { break } }); }
+    // Rời cửa sổ từ lúc nào; None = đang dùng. Chỉ thay WebContent khi bỏ đi đủ lâu: tải lại mất chỗ cuộn. Khởi đầu
+    // là "đã rời": mở app mà cửa sổ chưa từng được focus thì không có Focused(false) nào để bắt đầu đếm.
+    let mut away = Some(std::time::Instant::now());
+    let proxy = event_loop.create_proxy();
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         let show = |w: &tao::window::Window| { w.set_visible(true); w.set_minimized(false); w.set_focus(); };
         match event {
-            Event::WindowEvent { event: WindowEvent::Focused(f), .. } => on_focus(f),
+            Event::WindowEvent { event: WindowEvent::Focused(f), .. } => { away = (!f).then(std::time::Instant::now); on_focus(f) }
+            #[cfg(target_os = "macos")]
+            Event::UserEvent(Ui::MemCheck) => {
+                if !away.is_some_and(|t| t.elapsed() >= recycle::IDLE) { return }
+                let Some(pid) = recycle::pid(&_webview) else { return };
+                let Some(fp) = recycle::footprint(pid).filter(|&b| b > recycle::LIMIT) else { return };
+                eprintln!("devhub: WebContent {pid} footprint {} MB > {} MB — thay tiến trình", fp >> 20, recycle::LIMIT >> 20);
+                // Lưu chữ đang gõ trước (saveState có debounce 250 ms); load lại sau khi WebKit đã biết tiến trình chết.
+                let _ = _webview.evaluate_script("typeof saveState==='function'&&saveState()");
+                let p = proxy.clone();
+                std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(500)); recycle::kill9(pid);
+                    std::thread::sleep(std::time::Duration::from_millis(1500)); let _ = p.send_event(Ui::Respawn); });
+            }
+            // URL ban đầu `/api/desktop?k=` dùng một lần; cookie đã nằm ở tiến trình Networking (không chết theo) ⇒ về `/`.
+            Event::UserEvent(Ui::Respawn) => { let _ = _webview.load_url(&home); }
+            #[cfg(not(target_os = "macos"))]
+            Event::UserEvent(Ui::MemCheck) => {}
             Event::UserEvent(Ui::Open(k)) => {
                 show(&window);
                 // Chỉ chuyền "provider|id" dạng JSON string: không bao giờ ghép chuỗi thô vào JS.
@@ -87,7 +133,7 @@ pub fn run(url: String, origin: String, on_focus: impl Fn(bool) + 'static, runni
                 else { show(&window); let _ = _webview.evaluate_script(&format!("window.devhubConfirmQuit&&window.devhubConfirmQuit({n})")); }
             }
             Event::UserEvent(Ui::QuitNow) => *flow = ControlFlow::Exit,
-            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => { window.set_visible(false); on_focus(false); }
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => { window.set_visible(false); away.get_or_insert_with(std::time::Instant::now); on_focus(false); }
             // Mọi đường thoát (⌘Q, Dock Quit, logout = `terminate:`) đều đi qua đây: tắt êm ở MỘT chỗ.
             Event::LoopDestroyed => { if let Some(f) = on_exit.take() { f(); } }
             _ => {}
