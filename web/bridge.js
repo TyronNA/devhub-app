@@ -363,7 +363,7 @@
   }
   function pickHistory(){
     if(docked){var i=dBox&&dBox.querySelector('.sheet-input');if(i)i.focus();return;}
-    showDrawer();fillDrawer();settle(true);
+    showDrawer();fillDrawer();markCurrent(true);settle(true);
   }
   // ---------- cột trái (desktop) ----------
   /**
@@ -385,10 +385,17 @@
     try{localStorage.setItem('devhub.dock',wantDock()?'0':'1');}catch(e){}
     applyDock();
   }
-  function markCurrent(){
-    if(!docked||!dBox)return;
-    var ls=dBox.querySelectorAll('[data-k]');
-    for(var i=0;i<ls.length;i++)ls[i].classList.toggle('on',ls[i].getAttribute('data-k')===curSid);
+  /** Cả drawer vuốt trên điện thoại: danh sách không đổi thì fillDrawer KHÔNG vẽ lại, nên vệt `on` cũ (thường là chat
+   *  đang chạy vừa xem) cứ nằm đó dù đã đổi chat. `jump` = vừa mở drawer ⇒ cuộn dòng đang xem vào tầm mắt. */
+  function markCurrent(jump){
+    if(!dBox)return;
+    var ls=dBox.querySelectorAll('[data-k]'),cur=null;
+    for(var i=0;i<ls.length;i++){var on=ls[i].getAttribute('data-k')===curSid,t=ls[i].className==='sheet-line'?ls[i].firstChild:ls[i];
+      t.classList.toggle('on',on);if(on)cur=t;}
+    // Tự tính thay vì scrollIntoView: trên iOS nó cuộn luôn cả trang phía sau drawer.
+    var l=jump&&cur&&dBox.querySelector('.sheet-list');if(!l)return;
+    var lr=l.getBoundingClientRect(),r=cur.getBoundingClientRect();
+    if(r.top<lr.top||r.bottom>lr.bottom)l.scrollTop+=r.top-lr.top-lr.height/3;
   }
   // Icon provider vẽ bằng SVG, đúng 16px như icon cây VS Code: ký tự ✳/◎ chỉ chiếm ~60% ô chữ nên trông bé.
   var SVGNS='http://www.w3.org/2000/svg';
