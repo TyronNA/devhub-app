@@ -357,7 +357,7 @@ function renderHeader(){const s=state.session,d=state.draft,p=(s&&s.provider)||(
   $('send').title=running?'Queue this message (\u23ce)':'Send (\u23ce)';
   if(running)startThinking();else stopThinking();
   // Không có con trỏ thật thì ⏎/⇧⏎ vô nghĩa, mà hint chiếm hai dòng của composer trên điện thoại.
-  $('input').placeholder='Ask '+(p?providerName(p):'Claude')+'\u2026'+(TOUCH?'':'  (\u23ce send \u00b7 \u21e7\u23ce newline \u00b7 paste an image)');
+  $('input').placeholder='Ask '+(p?providerName(p):'Claude')+'\u2026'+(TOUCH?'':'  (\u23ce send \u00b7 \u21e7\u23ce newline \u00b7 paste or drop an image)');
   renderOptions();renderContext();renderScm();saveState()}
 /** Output dài thì gói trong <details> — tránh cuộn vô tận và tránh dựng nghìn node. */
 /**
@@ -941,6 +941,15 @@ function attachImage(f){
 $('input').addEventListener('paste',e=>{const items=(e.clipboardData&&e.clipboardData.items)||[];
   for(const it of items){if(it.kind==='file'&&it.type.indexOf('image/')===0){const f=it.getAsFile();if(!f)continue;
     e.preventDefault();attachImage(f);return}}});
+// Kéo ảnh từ Finder vào bất kỳ đâu trong trang. Mọi lần thả FILE đều phải preventDefault, kể cả
+// không phải ảnh: để mặc định thì Chromium điều hướng cả cửa sổ app sang file:// và mất trang chat.
+let dragDepth=0;const hasFiles=e=>!!e.dataTransfer&&Array.prototype.indexOf.call(e.dataTransfer.types||[],'Files')>=0;
+const dragMark=on=>document.body.classList.toggle('dropping',on);
+document.addEventListener('dragenter',e=>{if(!hasFiles(e))return;e.preventDefault();dragDepth++;dragMark(true)});
+document.addEventListener('dragleave',e=>{if(!hasFiles(e))return;if(--dragDepth<=0){dragDepth=0;dragMark(false)}});
+document.addEventListener('dragover',e=>{if(!hasFiles(e))return;e.preventDefault();e.dataTransfer.dropEffect='copy'});
+document.addEventListener('drop',e=>{if(!hasFiles(e))return;e.preventDefault();dragDepth=0;dragMark(false);
+  for(const f of e.dataTransfer.files||[])attachImage(f);$('input').focus()});
 // iOS không phát `paste` kèm file — file input là đường DUY NHẤT gắn ảnh trên điện thoại.
 on('attach','click',()=>$('file').click());
 on('file','change',()=>{const inp=$('file');const files=inp.files||[];
