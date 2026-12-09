@@ -70,8 +70,6 @@ Both must pass; CI runs the same on macOS. If you change the UI, attach a screen
   Vietnamese; English is fine in new code.
 - Commit subjects: a capitalised English sentence, no prefix — e.g. `Keep the queue when a turn is stopped`.
 
-## License and CLA
+## License
 
-Dev Hub is source-available under [PolyForm Noncommercial 1.0.0](LICENSE.md) and also sold under
-commercial licenses. To keep both possible, every contribution needs the [CLA](CLA.md): add
-`I agree to CLA.md.` to your first pull request (the PR template has the line).
+Contributions are licensed under [MIT](LICENSE), like the rest of the project. No CLA.

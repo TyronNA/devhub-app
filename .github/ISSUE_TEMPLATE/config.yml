@@ -3,6 +3,3 @@ contact_links:
   - name: 🔒 Report a vulnerability
     url: https://github.com/TyronNA/devhub-app/security/advisories/new
     about: Please report security problems privately, not as an issue.
-  - name: 💼 Commercial license
-    url: https://github.com/TyronNA/devhub-app#license
-    about: Using Dev Hub for work needs a commercial license — read the License section first.

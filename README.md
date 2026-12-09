@@ -6,7 +6,7 @@
 [![Release](https://img.shields.io/github/v/release/TyronNA/devhub-app?include_prereleases)](https://github.com/TyronNA/devhub-app/releases)
 ![macOS](https://img.shields.io/badge/macOS-Apple%20silicon-111111?logo=apple)
 ![Rust](https://img.shields.io/badge/Rust-2024-dea584?logo=rust)
-[![License: PolyForm Noncommercial](https://img.shields.io/badge/license-PolyForm%20Noncommercial-blue.svg)](LICENSE.md)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/card-hero-dark.png">
@@ -214,7 +214,7 @@ privately; see [SECURITY.md](SECURITY.md).
 
 ## Support
 
-Dev Hub is free for personal use. If it saves you time, a tip keeps it going:
+Dev Hub is free and MIT. If it saves you time, a tip keeps it going:
 
 **USDT on TRON (TRC20):** `TPUmiba6BHzfLQ8HNnyS8H4jjNksmDNg6J`
 
@@ -224,6 +224,4 @@ A ⭐ on GitHub helps just as much.
 
 ## License
 
-[PolyForm Noncommercial 1.0.0](LICENSE.md): free for personal, non-commercial use. Using it for
-work or any commercial purpose needs a commercial license — open an issue to ask.
-Contributions require [CLA.md](CLA.md).
+[MIT](LICENSE). Use it, fork it, ship it — at home or at work.
