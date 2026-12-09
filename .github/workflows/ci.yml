@@ -1,0 +1,28 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  test:
+    # Chỉ macOS arm64: crate cef chỉ là dependency trên macOS và .cef chỉ có bản arm64.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      # build.rs của cef-dll-sys tải ~300 MB CEF vào .cef/ — cache theo Cargo.lock để khỏi tải mỗi lần.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            .cef
+            target
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-cargo-
+      - run: cargo build
+      - run: cargo test
+      - run: node tests/e2e/run.js target/debug/devhub
