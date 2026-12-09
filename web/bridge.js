@@ -261,6 +261,8 @@
     dScrim=document.createElement('div'); dScrim.className='scrim'; drawer.appendChild(dScrim);
     dBox=document.createElement('div'); dBox.className='drawer-box'; drawer.appendChild(dBox);
     drawer.onclick=function(ev){if(ev.target===dScrim)settle(false);};
+    var touch=function(){dTouch=Date.now();};
+    dBox.addEventListener('touchstart',touch,true); dBox.addEventListener('pointerdown',touch,true);
     document.body.appendChild(drawer);
   }
   function showDrawer(){if(!drawer)buildDrawer();if(dHide){clearTimeout(dHide);dHide=null;}drawer.hidden=false;}
@@ -292,7 +294,7 @@
    * usage khỏi mỗi dòng (~70% payload). Bản lần trước nằm trong localStorage ⇒ mở app là drawer có
    * ngay; bản mới về chỉ dựng lại DOM khi nó khác bản đang hiện.
    */
-  var DPAGE=60,DFIND=500,DCACHE='devhub.mobile.history',dLimit=DPAGE,dText='',dBusy=false,dDeb=null,dSeq=0;
+  var DPAGE=60,DFIND=500,DCACHE='devhub.mobile.history',dLimit=DPAGE,dText='',dBusy=false,dDeb=null,dSeq=0,dTouch=0,dPend=null,DHOLD=1200;
   try{dText=localStorage.getItem(DCACHE)||'';}catch(e){}
   function moreRows(){if(dBusy)return;dLimit+=100;fillDrawer();}
   /**
@@ -309,8 +311,17 @@
     return fetch('/api/sessions?slim=1&limit='+dLimit).then(function(r){if(!r.ok)throw r;return r.text();}).then(function(t){
       if(seq!==dSeq)return;dBusy=false;if(t===dText&&dBox.firstChild)return;dText=t;
       try{localStorage.setItem(DCACHE,t);}catch(e){}
-      drawList(JSON.parse(t));
+      drawSoon(t);
     }).catch(function(){if(seq===dSeq)dBusy=false;});
+  }
+  /** Mở drawer là vẽ bản cache, rồi bản mới về (đang chạy thì kèm sessionsChanged mỗi ~1 s) dựng lại cả list: mục
+   *  "Running" chen lên đầu đẩy mọi dòng xuống, iOS bắn click vào dòng MỚI nằm dưới ngón tay ⇒ bấm chat nào cũng
+   *  thành chat đang chạy. Ngón vừa chạm (chạm/cuộn) thì hoãn vẽ tới lúc rảnh tay. */
+  function drawSoon(t){
+    if(dPend){clearTimeout(dPend);dPend=null;}
+    var wait=dTouch+DHOLD-Date.now();
+    if(wait>0){dPend=setTimeout(function(){dPend=null;if(dText===t)drawSoon(t);},wait);return;}
+    try{drawList(JSON.parse(t));}catch(e){}
   }
   function drawList(s){
     // Đang chạy gom lên đầu: đó là thứ cần nhảy tới nhất, và là chỗ duy nhất bấm Stop được từ xa.
@@ -840,23 +851,26 @@
     });
   }
   function b64path(p){return encodeURIComponent(btoa(unescape(encodeURIComponent(p))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,''));}
-  /** Cửa sổ desktop bắt `window.open('/api/file?p=')` và mở bằng app mặc định (window.rs). Điện thoại không có
-   *  app nào để mở ⇒ sheet chỉ đọc từ `/api/text` (chỉ file trong project). `x.rs:12[:3]` ⇒ nhảy tới dòng 12. */
+  /** File chữ mở trong sheet chỉ đọc từ `/api/text` (chỉ file trong project), cả desktop: app mặc định của
+   *  .rs/.swift/.m là Xcode — bấm một đường dẫn mà bật cả Xcode. Desktop thì cái `/api/text` không chịu (ngoài project,
+   *  file nhị phân, PDF…) và ảnh mới ra app ngoài qua `window.open('/api/file?p=')` (window.rs). `x.rs:12[:3]` ⇒ dòng 12. */
   function openPath(p){
-    var m=/^(.*?):(\d+)(?::\d+)?$/.exec(p),file=m?m[1]:p,line=m?+m[2]:0;
-    if(IMG.test(file)||(window.ipc&&window.ipc.postMessage)){window.open('/api/file?p='+b64path(file),'_blank');return;}
+    var m=/^(.*?):(\d+)(?::\d+)?$/.exec(p),file=m?m[1]:p,line=m?+m[2]:0,desk=!!(window.ipc&&window.ipc.postMessage);
+    var ext=function(){window.open('/api/file?p='+b64path(file),'_blank');};
+    if(IMG.test(file)){ext();return;}
     fetch('/api/text?p='+b64path(file)).then(function(r){return r.ok?r.json():r.text().then(function(t){throw new Error(t||('HTTP '+r.status));});})
-      .then(function(d){showText(d,line);},function(e){inbound({type:'error',message:'Cannot show '+file+': '+e.message});});
+      .then(function(d){showText(d,line,desk?ext:null);},function(e){if(desk)ext();else inbound({type:'error',message:'Cannot show '+file+': '+e.message});});
   }
   /** Mỗi dòng một khối có số dòng (CSS ::before): nhảy tới `:N` không phải đoán chiều cao dòng. Quá TEXT_LINES
    *  dòng thì phần sau là một khối chữ trần — 30k node trên iPhone cũ là khựng thấy rõ. */
   var TEXT_LINES=20000;
-  function showText(d,line){
+  function showText(d,line,ext){
     var s=document.getElementById('sheet'); if(!s)return;
     s.textContent=''; s.hidden=false; sheet=s;
     var box=document.createElement('div'); box.className='sheet-box text-view';
     var head=document.createElement('div'); head.className='sheet-head';
     var t=document.createElement('span'); t.className='text-title'; t.textContent=d.title||(d.path.split('/').pop()+(d.truncated?' · first 1 MB':'')); t.title=d.path; head.appendChild(t);
+    if(ext){var o=document.createElement('button'); o.className='sheet-x'; o.textContent='\u2197'; o.title='Open in default app'; o.onclick=function(){closeSheet();ext();}; head.appendChild(o);}
     var x=document.createElement('button'); x.className='sheet-x'; x.textContent='✕'; x.onclick=closeSheet; head.appendChild(x); box.appendChild(head);
     var pre=document.createElement('pre'); pre.className='text-body';
     var lines=d.text.split('\n'),n=Math.min(lines.length,TEXT_LINES),target=null;
