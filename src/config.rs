@@ -45,7 +45,7 @@ pub struct CodexConfig {
     pub effort: String,
     /// Chỉ dùng khi không đọc được catalog (`codex debug models` / `models_cache.json`).
     pub models: Vec<String>,
-    /// `-c sandbox_mode`. `codex exec` ép approval `never`: sandbox chặn là chết, không xin quyền được.
+    /// Sandbox của thread Codex; chat chạy với approvalPolicy=never.
     pub sandbox: String,
     pub writable_roots: Vec<String>,
     pub developer_instructions: String,

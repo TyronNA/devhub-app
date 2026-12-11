@@ -181,11 +181,15 @@ function take(){msgs.length=0;}
   await waitFor(x=>x.type==='event'&&x.event.type==='assistant_message'&&x.event.text==='echo: hi codex');ok(true,'assistant_message của Codex tới client');
   const cdone=await waitFor(x=>x.type==='sessionUpdated'&&x.session.nativeSessionId===cid&&x.session.status==='done'&&x.session.usage&&x.session.usage.contextUsedTokens===5000);
   ok(cdone.session.usage.inputTokens===7&&cdone.session.usage.contextWindowTokens===400000,'xong lượt: bộ đếm + context từ rollout');
-  let cl=fs.readFileSync(clog,'utf8').trim().split('\n').map(JSON.parse).filter(x=>x.args[0]==='exec');let a=cl[cl.length-1].args;
-  ok(a.slice(-2).join(' ')==='-- -'&&a.includes('fake-1')&&a.join(' ').includes('sandbox_mode="workspace-write"')&&!a.join(' ').includes('"rel"'),'argv exec: model, sandbox, writableRoots lọc, prompt qua stdin');
-  take();await post({type:'sendPrompt',text:'second retry'});await waitFor(x=>x.type==='sessionUpdated'&&x.session.nativeSessionId===cid&&x.session.status==='done');
-  cl=fs.readFileSync(clog,'utf8').trim().split('\n').map(JSON.parse).filter(x=>x.args[0]==='exec');a=cl[cl.length-1].args;
-  ok(a[a.indexOf('resume')+1]===cid,'lượt 2: exec resume <thread id>');
+  const codexLog=()=>fs.readFileSync(clog,'utf8').trim().split('\n').map(JSON.parse);
+  const start=codexLog().find(x=>x.method==='thread/start');
+  ok(start.params.model==='fake-1'&&start.params.approvalPolicy==='never'&&start.params.sandbox==='workspace-write'&&
+    start.params.config['sandbox_workspace_write.writable_roots'].length===1,'thread/start giữ model, sandbox, approval và writableRoots');
+  const parts=msgs.filter(x=>x.type==='event').map(x=>x.event);
+  ok(parts.findIndex(e=>e.type==='assistant_delta')>=0&&parts.findIndex(e=>e.type==='assistant_delta')<parts.findIndex(e=>e.type==='assistant_message'),'chữ đầu tới trước khi kết thúc message');
+  take();await post({type:'sendPrompt',text:'second retry'});const second=await waitFor(x=>x.type==='sessionUpdated'&&x.session.nativeSessionId===cid&&x.session.status==='done');
+  const turns=codexLog().filter(x=>x.method==='turn/start');
+  ok(turns.length===2&&turns.every(x=>x.pid===start.pid&&x.params.threadId===cid)&&second.session.usage.inputTokens===14,'lượt 2 dùng cùng process/thread, usage không cộng trùng');
   ok(msgs.some(x=>x.type==='event'&&x.event.type==='warning')&&!msgs.some(x=>x.type==='event'&&x.event.type==='error'),'`error` có retry chỉ là warning, lượt vẫn done');
   take();await post({type:'sendPrompt',text:'please fail'});const cf=await waitFor(x=>x.type==='sessionUpdated'&&x.session.nativeSessionId===cid&&x.session.status==='failed');
   ok(!!cf&&msgs.some(x=>x.type==='event'&&x.event.type==='error'&&x.event.message==='model exploded'),'turn.failed → failed + đúng thông điệp');
@@ -197,6 +201,8 @@ function take(){msgs.length=0;}
   ok(img.event.src.startsWith('/api/file?p='),'ảnh sinh trong lượt → assistant_image qua /api/file');
   ok((await fetch(base+img.event.src,{headers:H})).status===200,'/api/file phục vụ ảnh Codex');
   await waitFor(x=>x.type==='sessionUpdated'&&x.session.status==='done');
+  const resumed=codexLog().filter(x=>x.method==='thread/resume').pop();
+  ok(resumed&&resumed.params.threadId===cid&&resumed.pid!==start.pid,'resume đúng hội thoại sau khi dừng');
   take();await post({type:'compact'});const cc=await waitFor(x=>x.type==='event'&&x.event.type==='tool_completed'&&x.event.tool==='Compact');
   ok(cc.event.summary==='5000 → 1234 tokens','compact qua app-server: '+cc.event.summary);
   await new Promise(r=>setTimeout(r,300));

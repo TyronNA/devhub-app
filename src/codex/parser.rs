@@ -153,7 +153,6 @@ pub fn parse_event(raw: &Value, home: &Path) -> Vec<Value> {
     else if ty == "error" { out.push(json!({"type":"warning","message":error_text(raw),"timestamp":ts(t)})); }
     out
 }
-pub fn session_id_of(raw: &Value) -> Option<String> { (raw["type"] == "thread.started").then(|| raw["thread_id"].as_str().map(String::from)).flatten() }
 
 // ---------- rollout ----------
 fn text_of(content: &Value) -> String {

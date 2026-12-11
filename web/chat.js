@@ -607,9 +607,16 @@ function addEvent(e,into){const m=$('messages');const host=into||m;
     d0._raw=String(e.text||'');d0._head=0;d0._pre=null;
     d0.textContent='';markdown(d0,d0._raw);
     if(!into)autoscroll(m);return}
-  if(e.type==='assistant_delta'){const last=host.lastElementChild;
+  // itemId giữ đúng bong bóng nếu một tool event chen giữa hai mẩu chữ.
+  const lastItem=host.lastElementChild;
+  const partial=e.itemId&&(lastItem?.dataset.codexItem===e.itemId?lastItem:host.querySelector('[data-codex-item="'+CSS.escape(e.itemId)+'"]'));
+  if(e.type==='assistant_message'&&partial){
+    partial.textContent='';markdown(partial,e.text);partial.classList.remove('assistant-streaming');
+    delete partial.dataset.codexItem;if(!into)autoscroll(m);return}
+  if(e.type==='assistant_delta'){const last=e.itemId?partial:host.lastElementChild;
     if(last&&last.classList.contains('assistant-streaming')){streamInto(last,e.text);if(!into)autoscroll(m);return}
     const d=el('div','msg assistant assistant-streaming');
+    if(e.itemId)d.dataset.codexItem=e.itemId;
     d.appendChild(el('div','stream-done'));d.appendChild(el('div','stream-tail'));
     streamInto(d,e.text);host.appendChild(d);if(!into)autoscroll(m);return}
   const d=document.createElement('div');let cls='msg ',label='';

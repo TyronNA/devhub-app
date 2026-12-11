@@ -79,7 +79,7 @@ by side (port 39643 here, 39642 there); nothing syncs after that first copy.
 
 Dev Hub inherits your global Claude config. If `~/.claude/settings.json` auto-approves tools, they run
 **without asking**, here as well as in a terminal. Set `claude.permissionMode` in `config.json` to make
-unlisted tools ask in the chat. Codex runs `codex exec`, which cannot show approval prompts: it edits the
+unlisted tools ask in the chat. Codex runs with `approvalPolicy: never` and edits the
 project folder under `codex.sandbox` (`workspace-write` by default, `read-only` for analysis only).
 
 ## Try it without an account
@@ -95,7 +95,7 @@ Open the URL it prints (passcode `1234`). The screenshots above were taken from 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/card-arch-dark.png">
-  <img src="docs/images/card-arch-light.png" alt="One Rust binary: the native window (tao + Chromium via CEF) and the phone load the same page from the same HTTP server, over SSE down and POST up. The hub actor owns all state and runs one long-lived claude process per chat, and one codex exec per turn.">
+  <img src="docs/images/card-arch-light.png" alt="One Rust binary: the native window (tao + Chromium via CEF) and the phone load the same page from the same HTTP server, over SSE down and POST up. The hub actor owns all state and runs one long-lived claude process per chat, and reuses a Codex app-server for follow-up turns.">
 </picture>
 
 One lightweight window for Claude Code and Codex sessions across many repos — and the same page on your phone.
@@ -106,14 +106,13 @@ One lightweight window for Claude Code and Codex sessions across many repos — 
 - **One UI** for desktop and phone: `web/chat.js` renders the transcript, `web/bridge.js` carries it
   over SSE (down) and POST (up). The phone logs in with a passcode; the desktop window gets a
   one-time loopback key.
-- **Codex** (and a second Codex account under its own `CODEX_HOME`) runs one `codex exec --json`
-  per turn; Codex assigns the session id mid-stream, so the hub rekeys the session from a
-  `pending:` placeholder. Compaction goes through `codex app-server` — `/compact` sent to `exec`
-  is only a prompt.
+- **Codex** (and a second Codex account under its own `CODEX_HOME`) streams replies through `codex app-server`.
+  Follow-up turns reuse the thread and process. Idle processes expire after ten minutes, and older
+  chats resume from disk. Compaction uses `thread/compact/start`.
 - **No Node, no Electron, no VS Code.** Measured on macOS (2026-12-08, fresh window, debug build):
   257 MB across the app and its Chromium helpers, against 1,083 MB across the 12 processes of
   VS Code. The bundle is ~300 MB, almost all of it the CEF framework. The `claude`/`codex` CLI processes cost the same
-  either way (~200–400 MB each, reclaimed after `idleMinutes`).
+  either way (~200–400 MB each, reclaimed after the idle timeout).
 
 ### Build and run
 
@@ -163,7 +162,7 @@ src/server.rs    HTTP routes, passcode login, SSE, media file gate (Range-aware)
 src/store.rs     sessions.json (last 7 days) + sessions-archive.json (older, rewritten ~6 h) / workspaces.json
 src/config.rs    config.json + one-time import of the extension's settings
 src/claude/      process (one long-lived CLI per session), stream-json parser, history scan, accounts
-src/codex/       exec per turn + app-server compaction, live/rollout parsers, history scan, model catalog
+src/codex/       persistent app-server chat + compaction, live/rollout parsers, history scan, model catalog
 src/main.rs      login-shell PATH, log file, hand-over to a running copy, graceful shutdown
 src/window.rs    native window, × hides, ⌘Q asks while running, Edit menu (Cmd+C/V go through it), Developer Tools
 src/chromium.rs  CEF: init + message pump on tao's loop, NSApp patched for CrAppProtocol, `devhub-ipc:` popups

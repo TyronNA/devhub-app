@@ -94,7 +94,13 @@ impl Buffers {
         let t = e["type"].as_str().unwrap_or("");
         if let Some(last) = cur.last_mut() {
             let lt = last["type"].as_str().unwrap_or("").to_string();
-            if lt == "assistant_delta" && t == "assistant_delta" { let txt = format!("{}{}", last["text"].as_str().unwrap_or(""), e["text"].as_str().unwrap_or("")); *last = e; last["text"] = json!(txt); self.touch(k); return; }
+            if lt == "assistant_delta" && last["itemId"] == e["itemId"] {
+                if t == "assistant_delta" {
+                    if let Some(Value::String(text)) = last.get_mut("text") { text.push_str(e["text"].as_str().unwrap_or("")); }
+                    self.touch(k); return;
+                }
+                if t == "assistant_message" && e["itemId"].is_string() { *last = e; self.touch(k); return; }
+            }
             if lt == "assistant_view" && t == "assistant_view" { *last = e; self.touch(k); return; }
         }
         cur.push(e); if cur.len() > MAX_EVENTS { let n = cur.len() - MAX_EVENTS; cur.drain(..n); if let Some(x) = self.ids.get_mut(k) { x.1 += n as u64; } }
@@ -187,6 +193,7 @@ pub struct Hub {
     proc_tx: UnboundedSender<ProcMsg>,
     codex_tx: UnboundedSender<CodexMsg>,
     cturns: HashMap<u64, CTurn>,
+    warm_codex: HashMap<String, Box<codex::server::Server>>,
     next_turn: u64,
     compacting: HashSet<String>,
     cscan: Arc<chistory::ScanCache>,
@@ -237,7 +244,7 @@ pub fn start(cfg: Config, data: PathBuf) -> UnboundedSender<Cmd> {
     let totp = crate::totp::load(&data.join("devhub"));
     let hub = Hub { cfg, data, store, clients: HashMap::new(), buffers: Buffers::default(), loading: HashMap::new(), perms: HashMap::new(), procs: HashMap::new(),
         active: HashSet::new(), out_of_turn: HashSet::new(), saw_error: HashSet::new(), cancelled: HashSet::new(), retired: HashSet::new(), queues: HashMap::new(), stale_queues, queues_saved: String::new(),
-        seen: VecDeque::new(), known_slash, scan: Arc::new(history::ScanCache::default()), tx: tx.clone(), proc_tx, codex_tx, cturns: HashMap::new(), next_turn: 1,
+        seen: VecDeque::new(), known_slash, scan: Arc::new(history::ScanCache::default()), tx: tx.clone(), proc_tx, codex_tx, cturns: HashMap::new(), warm_codex: HashMap::new(), next_turn: 1,
         compacting: HashSet::new(), cscan: Arc::new(chistory::ScanCache::default()), aliases: HashMap::new(),
         pins, git: HashMap::new(), focused: None, totp, cli_drifts: vec![], ticks: 0, scanning: false };
     // Actor panic thì app còn sống mà vô dụng ("hub down"); thoát mã lỗi để launchd mở lại.
@@ -326,6 +333,7 @@ impl Hub {
                     self.save_queues();
                     for p in self.procs.values() { p.close(); }
                     for t in self.cturns.values() { if let Some(pid) = t.pid { tokio::spawn(crate::claude::process::kill_tree(pid)); } }
+                    self.warm_codex.clear();
                     self.store.flush_all();
                     let _ = reply.send(());
                 }
@@ -504,14 +512,22 @@ impl Hub {
     fn spawn_codex(&mut self, s: &Session, text: &str, images: &[String], resume: Option<String>, model: Option<String>, effort: Option<String>) -> Result<(), String> {
         let cfg = self.cfg.codex_for(&s.provider).ok_or("unknown provider")?.clone();
         let turn = self.next_turn; self.next_turn += 1;
-        // Ảnh đi bằng `-i`, prompt giữ nguyên chữ người dùng gõ.
-        let pid = codex::turn::spawn_exec(&cfg, turn, &s.cwd, text.to_string(), resume, model, effort, images, self.cfg.max_history_files, self.cscan.clone(), self.codex_tx.clone())
-            .map_err(|e| format!("Could not start {}: {e}", cfg.executable))?;
+        let warm = self.warm_codex.remove(&s.key()).and_then(|mut server| {
+            (server.options_match(&model, &effort) && server.alive()).then_some(server)
+        });
+        let server = match warm {
+            Some(server) => server,
+            None => Box::new(codex::server::Server::open(&cfg, &s.cwd)
+                .map_err(|e| format!("Could not start {}: {e}", cfg.executable))?),
+        };
+        let pid = codex::server::start(server, cfg, s.cwd.clone(), turn, resume, text, images, model, effort,
+            self.cfg.max_history_files, self.cscan.clone(), self.codex_tx.clone());
         self.cturns.insert(turn, CTurn { provider: s.provider.clone(), sid: s.native_session_id.clone(), pid, compact: false, cancelled: false });
         Ok(())
     }
     fn compact_codex(&mut self, s: &Session) -> Result<(), String> {
         if s.native_session_id.starts_with("pending:") { return Err("Nothing to compact yet — send a message first.".into()); }
+        self.warm_codex.remove(&s.key());
         let cfg = self.cfg.codex_for(&s.provider).ok_or("unknown provider")?.clone();
         let turn = self.next_turn; self.next_turn += 1;
         // `thread/resume` không trả usage ⇒ mức trước khi nén lấy từ usage Dev Hub đang giữ.
@@ -547,13 +563,35 @@ impl Hub {
                 let ty = event["type"].as_str().unwrap_or("").to_string();
                 // Bấm dừng = kill ⇒ "exited by signal" là hệ quả, không phải lỗi để báo.
                 if cancelled && ty == "error" { return; }
-                if ty == "usage" { if let Some(mut s) = self.store.get(&p, &sid).cloned() { s.usage = Some(merge_usage(s.usage.as_ref(), &event["usage"])); s.updated_at = now_ms(); self.store.upsert_lazy(s.clone()); for v in self.viewers(&p, &sid) { if let Some(c) = self.clients.get_mut(&v) { c.session = Some(s.clone()); } self.post(&v, json!({"type":"sessionUpdated","session":s})); } } }
+                if ty == "usage" && let Some(mut s) = self.store.get(&p, &sid).cloned() {
+                    let usage = &event["usage"];
+                    s.usage = Some(if event["cumulative"] == true {
+                        let mut totals = s.usage.take().unwrap_or_else(|| json!({}));
+                        if let Some(fields) = usage.as_object() {
+                            for (key, value) in fields { totals[key] = value.clone(); }
+                        }
+                        totals
+                    } else { merge_usage(s.usage.as_ref(), usage) });
+                    s.updated_at = now_ms();
+                    self.store.upsert_lazy(s.clone());
+                    for v in self.viewers(&p, &sid) {
+                        if let Some(c) = self.clients.get_mut(&v) { c.session = Some(s.clone()); }
+                        self.post(&v, json!({"type":"sessionUpdated","session":s}));
+                    }
+                }
                 if ty == "error" { self.saw_error.insert(skey(&p, &sid)); }
                 self.emit(&p, &sid, event);
             }
-            CodexMsg::Done { turn } => {
+            CodexMsg::Done { turn, warm } => {
                 let Some(t) = self.cturns.remove(&turn) else { return };
                 let k = skey(&t.provider, &t.sid);
+                if let Some(server) = warm.filter(|_| !t.cancelled) {
+                    self.warm_codex.insert(k.clone(), server);
+                    if self.warm_codex.len() > self.cfg.max_concurrent_turns.max(1) {
+                        let oldest = self.warm_codex.iter().min_by_key(|(_, s)| s.last_used).map(|(k, _)| k.clone());
+                        if let Some(key) = oldest { self.warm_codex.remove(&key); }
+                    }
+                }
                 if t.compact { self.compacting.remove(&k); self.saw_error.remove(&k); self.flush_queue(&k); return; }
                 self.active.remove(&k);
                 let status = if self.cancelled.remove(&k) || t.cancelled { "cancelled" } else if self.saw_error.contains(&k) { "failed" } else { "done" };
@@ -603,6 +641,7 @@ impl Hub {
     fn cancel(&mut self, s: &Session) {
         let k = s.key();
         if codex::is_codex(&s.provider) {
+            self.warm_codex.remove(&k);
             let mut hit = false;
             for t in self.cturns.values_mut().filter(|t| t.provider == s.provider && t.sid == s.native_session_id) { t.cancelled = true; hit = true; if let Some(pid) = t.pid { tokio::spawn(crate::claude::process::kill_tree(pid)); } }
             if hit && self.active.contains(&k) { self.cancelled.insert(k); let mut n = s.clone(); n.status = "cancelled".into(); n.updated_at = now_ms(); self.set_session(n); }
@@ -1201,6 +1240,7 @@ impl Hub {
             tokio::task::spawn_blocking(move || { let _ = tx.send(Cmd::CliDrifts(crate::cli::drifts(&dir, &exes, now_ms()))); });
         }
         if self.ticks % 60 == 0 {
+            self.warm_codex.retain(|_, s| s.last_used.elapsed().as_secs() < 600 && s.alive());
             self.scan_history();
             // Mỗi process claude ~200 MB: thu hồi khi bỏ không. Còn task nền/lượt tự mở thì hẹn lại.
             let ttl = self.cfg.claude.idle_minutes as f64 * 60_000.0;
