@@ -117,7 +117,9 @@ impl ClaudeProc {
     /// `resume`=Some ⇒ `--resume`, không thì `--session-id key` (Dev Hub tự mint id cho Claude).
     pub fn spawn(cfg: &ClaudeConfig, key: &str, cwd: &str, resume: bool, model: Option<String>, effort: Option<String>, hub: UnboundedSender<ProcMsg>) -> std::io::Result<ClaudeProc> {
         let mut args: Vec<String> = ["--print", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose", "--include-partial-messages", "--replay-user-messages", "--permission-prompt-tool", "stdio"].iter().map(|s| s.to_string()).collect();
-        if resume { args.extend(["--resume".into(), key.into()]); } else { args.extend(["--session-id".into(), key.into()]); }
+        // Acc theo project đổi được (account.rs) mà transcript dùng chung ~/.claude: từ 2.1.341 `-p --resume`
+        // dừng khi session do acc khác mở. Đổi acc là ý owner ⇒ luôn cho đi tiếp.
+        if resume { args.extend(["--resume".into(), key.into(), "--allow-account-switch".into()]); } else { args.extend(["--session-id".into(), key.into()]); }
         if !cfg.permission_mode.is_empty() { args.extend(["--permission-mode".into(), cfg.permission_mode.clone()]); }
         if let Some(m) = &model { args.extend(["--model".into(), m.clone()]); }
         if let Some(e) = &effort { args.extend(["--effort".into(), e.clone()]); }
