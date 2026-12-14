@@ -1112,7 +1112,8 @@ impl Hub {
                 let id = id_ok(&m["projectId"]).unwrap_or_default();
                 let pr = self.store.project(&id).ok_or("That project is gone.")?;
                 let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-                std::process::Command::new(opener).arg(&pr.root_path).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map_err(|e| e.to_string())?;
+                let mut c = std::process::Command::new(opener); c.arg(&pr.root_path).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+                crate::agents::spawn_reaped(c).map_err(|e| e.to_string())?;
             }
             _ => {} // openFile/openLink/pick* do bridge tự xử phía trình duyệt / cửa sổ.
         }

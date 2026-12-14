@@ -43,6 +43,9 @@ pub fn run_sh(cmd: &str, cwd: &Path, timeout: Duration) -> (String, bool, bool) 
     let mut c = Command::new("/bin/sh"); c.arg("-lc").arg(cmd).current_dir(cwd);
     run(c, timeout, true)
 }
+/// Bắn rồi quên (`open`): vẫn phải có người wait — Child bị drop không tự reap, mỗi lần mở link/file
+/// là một zombie treo tới khi app tắt (app sống nhiều ngày).
+pub fn spawn_reaped(mut c: Command) -> std::io::Result<()> { let mut ch = c.spawn()?; std::thread::spawn(move || { let _ = ch.wait(); }); Ok(()) }
 /// Mọi lệnh ở đây đều phải có hạn: macOS chặn `open()` trong ~/Documents tới khi người dùng bấm
 /// hộp thoại quyền (TCC) — màn hình khoá thì là mãi mãi.
 /// `merge_err=false`: stderr bỏ đi — output là dữ liệu máy đọc (JSON, porcelain -z).
@@ -159,6 +162,14 @@ pub fn threads(a: &AgentSpec, limit: usize, offset: usize) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn spawn_reaped_khong_de_zombie() {
+        let me = std::process::id().to_string();
+        spawn_reaped(Command::new("/usr/bin/true")).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        let ps = String::from_utf8(Command::new("ps").args(["-axo", "ppid=,stat="]).output().unwrap().stdout).unwrap();
+        assert!(!ps.lines().any(|l| { let mut it = l.split_whitespace(); it.next() == Some(me.as_str()) && it.next().map_or(false, |st| st.starts_with('Z')) }));
+    }
     #[test]
     fn status_khong_nham_not_running() {
         assert_eq!(parse_status("running (pid=12)\n").0, true);

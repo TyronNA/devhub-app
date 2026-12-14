@@ -16,7 +16,7 @@ pub fn open_external(origin: &str, url: &str) {
         path
     } else if url.starts_with("https://") || url.starts_with("http://") { url.to_string() } else { return };
     let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    let _ = std::process::Command::new(opener).arg(target).spawn();
+    let mut c = std::process::Command::new(opener); c.arg(target); let _ = crate::agents::spawn_reaped(c);
 }
 
 /// `Pump(ms)`: CEF xin chạy do_message_loop_work sau ms (≤0 = ngay).

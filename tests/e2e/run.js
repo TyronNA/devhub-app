@@ -248,6 +248,9 @@ function take(){msgs.length=0;}
   await post2({type:'sendPrompt',text:'left in queue'});await waitFor(x=>x.type==='queue'&&x.items.length===1);
   await new Promise(r=>setTimeout(r,1500));
   ok(/left in queue/.test(fs.readFileSync(path.join(data,'devhub','queues.json'),'utf8')),'tin trong hàng chờ ghi xuống queues.json');
+  // Con đã thoát mà không ai wait = zombie treo tới khi app tắt (app thật chạy nhiều ngày).
+  const zomb=require('child_process').execSync('ps -axo ppid=,stat=').toString().split('\n').filter(l=>{const [pp,st]=l.trim().split(/\s+/);return +pp===srv.pid&&/^Z/.test(st||'');});
+  ok(zomb.length===0,'không có process con zombie ('+zomb.length+')');
 }catch(e){ok(false,'lỗi: '+(e.stack||e));console.log('  error gần nhất:',JSON.stringify(msgs.filter(x=>x.type==='error'||x.event?.type==='error').slice(-3)));}
   srv.kill('SIGINT');await new Promise(r=>srv.on('exit',r));
   const saved=JSON.parse(fs.readFileSync(path.join(data,'devhub','sessions.json'),'utf8'));
