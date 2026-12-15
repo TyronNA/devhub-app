@@ -10,6 +10,7 @@ mod cli;
 mod totp;
 mod vpn;
 mod server;
+mod sql;
 mod store;
 mod window;
 #[cfg(target_os = "macos")]

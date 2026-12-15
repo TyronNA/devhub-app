@@ -37,6 +37,8 @@ pub enum Cmd {
     Agents { reply: oneshot::Sender<Value> },
     Vpn { reply: oneshot::Sender<Value> },
     Totp { reply: oneshot::Sender<Value> },
+    /// `None` = hỏi cấu hình (pane có hiện không); `Some((env, sql))` = chạy.
+    Sql { req: Option<(String, String)>, reply: oneshot::Sender<Value> },
     /// Cửa sổ desktop đổi focus. Headless không bao giờ gửi ⇒ không bao giờ hiện thông báo.
     Focus(bool),
     /// Chẩn đoán bộ nhớ (scripts/soak.js): đếm thứ hub đang giữ.
@@ -290,6 +292,10 @@ impl Hub {
                     tokio::task::spawn_blocking(move || { let _ = reply.send(json!({"agents":crate::agents::statuses(&list)})); });
                 }
                 Cmd::Vpn { reply } => { let list = self.cfg.vpn.clone(); tokio::task::spawn_blocking(move || { let _ = reply.send(json!({"vpn":crate::vpn::statuses(&list)})); }); }
+                Cmd::Sql { req, reply } => match req {
+                    None => { let _ = reply.send(crate::sql::info(&self.cfg.sql)); }
+                    Some((env, q)) => { let c = self.cfg.sql.clone(); tokio::spawn(async move { let _ = reply.send(crate::sql::run(&c, &env, &q).await); }); }
+                },
                 Cmd::Totp { reply } => { let _ = reply.send(json!({"entries":crate::totp::view(&self.totp, (now_ms() / 1000.0) as u64)})); }
                 Cmd::Focus(f) => self.focused = Some(f),
                 Cmd::Stats { reply } => {

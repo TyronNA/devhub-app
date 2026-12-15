@@ -285,6 +285,7 @@
     tools.appendChild(headBtn('\uD83D\uDD0C','Ports',function(){settle(false);pickPorts();}));
     tools.appendChild(headBtn('\uD83E\uDD16','Agents',function(){settle(false);pickAgents();}));
     tools.appendChild(headBtn('>_','Run a command',function(){settle(false);pickTerminal();}));
+    if(sqlOn())tools.appendChild(headBtn('\uD83D\uDDC4','SQL',function(){settle(false);openSql();}));
     var more=headBtn('\u2699','VPN, 2FA, updates',function(){settle(false);pickMore();});more.id='more-btn';tools.appendChild(more);markMore();
     tools.appendChild(headBtn('+','New chat',function(){settle(false);POST({type:'newTab'});}));
     head.appendChild(tools); return head;
@@ -551,6 +552,7 @@
         list.appendChild(tRow(1,{leaf:true,icon:a.running?'\u25CF':'\u25CB',color:a.running?'#4ec9b0':'',label:a.name,badge:a.detail||'',onClick:function(){agentMenu(a);},onMenu:function(){agentMenu(a);}}));
       });
       list.appendChild(tRow(0,{icon:'>_',label:'Run a command\u2026',cls:'tree-act',onClick:function(){pickTerminal();}}));
+      if(sqlOn())list.appendChild(tRow(0,{icon:'\uD83D\uDDC4',label:'SQL\u2026',cls:'tree-act',onClick:function(){openSql();}}));
       list.appendChild(tRow(0,{icon:cliDrifts.length?'\u2699\u2191':'\u2699',label:'VPN, 2FA, updates\u2026',cls:'tree-act',onClick:function(){pickMore();}}));
       list.appendChild(tRow(0,{icon:'+',color:'#4ec9b0',label:'New chat\u2026',cls:'tree-act',onClick:function(){POST({type:'newTab'});}}));
     }
@@ -826,6 +828,169 @@
   function commandDone(x){
     var mark=x.timedOut?'\u23F1 ':(x.ok?'\u2713 ':'\u2717 ');
     showText({title:mark+x.cmd.split('\n')[0]+' \u00B7 '+x.cwd.split('/').pop(),path:x.cwd,text:(x.output||'(no output)')+(x.timedOut?'\n\u2014 killed after 5 min':'')},0);
+  }
+  // ---------- SQL (config.json `sql`) ----------
+  /**
+   * Pane phủ toàn màn: env + DB ở trên, list table bên trái, ô SQL + kết quả bên phải. Mọi câu đi
+   * `/api/sql` → lệnh khai trong config (read-only phía bên kia). Không có `USE` nên câu gợi ý luôn
+   * ghi `db.table`. Mỗi câu ~3 s qua bastion: DB/table/cột cache theo env trong phiên.
+   */
+  var sqlCfg=null,sqlPane=null,SQLK='devhub.sql',sqlCache={},sqlSeq=0;
+  fetch('/api/sql').then(function(r){return r.json();}).then(function(c){sqlCfg=c;if(c.enabled&&docked)renderTree();}).catch(function(){});
+  function sqlOn(){return !!(sqlCfg&&sqlCfg.enabled);}
+  function sqlPref(){try{return JSON.parse(localStorage.getItem(SQLK)||'{}');}catch(e){return {};}}
+  function sqlSave(p){try{localStorage.setItem(SQLK,JSON.stringify(p));}catch(e){}}
+  function sqlQuery(env,q){return fetch('/api/sql',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({env:env,sql:q})})
+    .then(function(r){return r.json();}).catch(function(){return {ok:false,error:'Dev Hub unreachable'};});}
+  function sqlStr(s){return "'"+String(s).replace(/'/g,"''")+"'";}
+  function el(tag,cls,txt){var e=document.createElement(tag);if(cls)e.className=cls;if(txt!=null)e.textContent=txt;return e;}
+  function closeSql(){if(sqlPane){sqlPane.remove();sqlPane=null;}}
+  var SQL_KW='SELECT FROM WHERE AND OR NOT NULL IS IN LIKE BETWEEN ORDER BY GROUP HAVING LIMIT OFFSET JOIN LEFT RIGHT INNER ON AS DISTINCT COUNT SUM AVG MIN MAX DESC ASC SHOW TABLES INDEX DESCRIBE EXPLAIN WITH UNION ALL CASE WHEN THEN ELSE END NOW DATE_SUB INTERVAL DAY'.split(' ');
+  function openSql(){
+    if(!sqlOn())return;
+    if(sqlPane){sqlPane.querySelector('textarea').focus();return;}
+    var pref=sqlPref(),P=sqlPane=el('div','sqlpane');P.id='sqlpane';
+    var top=el('div','sql-top');top.appendChild(el('b',null,'SQL'));
+    var envSel=el('select','sql-sel');sqlCfg.envs.forEach(function(v){var o=el('option',null,v);o.value=v;envSel.appendChild(o);});
+    if(pref.env&&sqlCfg.envs.indexOf(pref.env)>=0)envSel.value=pref.env;
+    var dbSel=el('select','sql-sel');
+    var x=el('button','sheet-x','✕');x.title='Close (Esc)';x.onclick=closeSql;
+    top.appendChild(envSel);top.appendChild(dbSel);top.appendChild(el('span','spacer'));top.appendChild(x);
+    var body=el('div','sql-body'),side=el('div','sql-side'),main=el('div','sql-main');
+    var filt=el('input','sql-filter');filt.placeholder='Filter tables…';filt.setAttribute('spellcheck','false');filt.setAttribute('autocapitalize','none');
+    var tlist=el('div','sql-tables');side.appendChild(filt);side.appendChild(tlist);
+    var edw=el('div','sql-edw'),ed=el('textarea','sql-ed'),pop=el('div','sql-pop');pop.hidden=true;
+    ed.rows=5;ed.setAttribute('spellcheck','false');ed.setAttribute('autocapitalize','none');ed.setAttribute('autocorrect','off');
+    ed.value=pref.last||'SHOW DATABASES';edw.appendChild(ed);edw.appendChild(pop);
+    var bar=el('div','sql-bar'),sugg=el('span','sql-sugg'),run=el('button','chip','Run ⌘⏎');
+    bar.appendChild(sugg);bar.appendChild(el('span','spacer'));bar.appendChild(run);
+    var stat=el('div','sql-stat'),res=el('div','sql-res');
+    main.appendChild(edw);main.appendChild(bar);main.appendChild(stat);main.appendChild(res);
+    body.appendChild(side);body.appendChild(main);P.appendChild(top);P.appendChild(body);document.body.appendChild(P);
+    var cur=null;
+    function tables(){return sqlCache[envSel.value+'|'+dbSel.value]||[];}
+    function suggest(t){
+      sugg.textContent='';var db=dbSel.value;if(!db)return;var n=t?db+'.'+t:db+'.<table>';
+      [['SELECT *','SELECT * FROM '+n+' LIMIT 100'],['COUNT','SELECT COUNT(*) FROM '+n],['DESC','DESC '+n],['INDEX','SHOW INDEX FROM '+n]].forEach(function(s){
+        var b=el('button','chip ghost',s[0]);b.title=s[1];b.onclick=function(){ed.value=s[1];ed.focus();refs();};sugg.appendChild(b);});
+    }
+    function drawTables(){
+      var rows=tables();tlist.textContent='';var f=filt.value.toLowerCase();
+      rows.forEach(function(r){if(f&&r[0].toLowerCase().indexOf(f)<0)return;
+        var b=el('button','sql-t'+(r[0]===cur?' on':''));b.appendChild(el('span',null,r[0]));b.appendChild(el('span','sql-n',r[1]==='NULL'?'':r[1]));
+        b.title=r[0]+' · ~'+r[1]+' rows (estimate)';
+        b.onclick=function(){cur=r[0];ed.value='SELECT * FROM '+dbSel.value+'.'+r[0]+' LIMIT 100';suggest(r[0]);drawTables();ed.focus();refs();};
+        tlist.appendChild(b);});
+      if(!tlist.firstChild)tlist.appendChild(el('div','sheet-empty',rows.length?'No match.':'No tables.'));
+    }
+    filt.oninput=drawTables;
+    function loadTables(){
+      var env=envSel.value,db=dbSel.value,k=env+'|'+db;cur=null;suggest(null);if(!db)return;
+      pref.db=pref.db||{};pref.db[env]=db;sqlSave(pref);
+      if(sqlCache[k]){drawTables();return;}
+      tlist.textContent='';tlist.appendChild(el('div','sheet-empty','Loading…'));
+      sqlQuery(env,'SELECT TABLE_NAME, TABLE_ROWS FROM information_schema.TABLES WHERE TABLE_SCHEMA='+sqlStr(db)+' ORDER BY TABLE_NAME').then(function(r){
+        if(envSel.value!==env||dbSel.value!==db)return;
+        if(!r.ok){tlist.textContent='';tlist.appendChild(el('div','sheet-empty',r.error));return;}
+        sqlCache[k]=r.rows;drawTables();refs();});
+    }
+    function pickDefault(dbs){
+      // Config `defaultDb` là regex (vd snapshot theo ngày): nhiều DB khớp ⇒ lấy tên lớn nhất.
+      var re=null;try{if(sqlCfg.defaultDb)re=new RegExp(sqlCfg.defaultDb);}catch(e){}
+      return re?dbs.filter(function(d){return re.test(d);}).sort().pop():null;
+    }
+    function loadDbs(){
+      var env=envSel.value;pref.env=env;sqlSave(pref);dbSel.textContent='';tlist.textContent='';
+      var fill=function(dbs){dbSel.textContent='';dbs.forEach(function(d){var o=el('option',null,d);o.value=d;dbSel.appendChild(o);});
+        var want=(pref.db||{})[env];if(!(want&&dbs.indexOf(want)>=0))want=pickDefault(dbs);if(want)dbSel.value=want;loadTables();};
+      if(sqlCache[env]){fill(sqlCache[env]);return;}
+      tlist.appendChild(el('div','sheet-empty','Loading databases…'));
+      sqlQuery(env,'SHOW DATABASES').then(function(r){
+        if(envSel.value!==env)return;
+        if(!r.ok){tlist.textContent='';tlist.appendChild(el('div','sheet-empty',r.error));return;}
+        var sys={information_schema:1,mysql:1,performance_schema:1,sys:1};
+        sqlCache[env]=r.rows.map(function(x){return x[0];}).filter(function(d){return !sys[d];});fill(sqlCache[env]);});
+    }
+    // ----- auto suggest -----
+    /** Cột lấy theo từng table XUẤT HIỆN trong câu (sau FROM/JOIN/DESC…), không tải cả DB: 300+ table ×
+     *  vài chục cột vượt trần 2000 dòng của /api/sql, còn GROUP_CONCAT thì cắt ở 1024 byte. */
+    var colWait={};
+    function cols(db,t){return sqlCache['c|'+envSel.value+'|'+db+'|'+t];}
+    function needCols(db,t){
+      var env=envSel.value,k='c|'+env+'|'+db+'|'+t;if(sqlCache[k]||colWait[k])return;colWait[k]=1;
+      sqlQuery(env,'SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='+sqlStr(db)+' AND TABLE_NAME='+sqlStr(t)+' ORDER BY ORDINAL_POSITION').then(function(r){
+        delete colWait[k];if(r.ok){sqlCache[k]=r.rows.map(function(x){return x[0];});if(sqlPane&&document.activeElement===ed)complete();}});
+    }
+    /** Table nhắc tới trong câu: [db, table, alias]. */
+    function refs(){
+      var out=[],re=/\b(?:from|join|desc|describe|explain|into)\s+`?([\w$]+)`?(?:\.`?([\w$]+)`?)?(?:\s+(?:as\s+)?([\w$]+))?/gi,m;
+      while((m=re.exec(ed.value))){var db=m[2]?m[1]:dbSel.value,t=m[2]||m[1];out.push([db,t,m[3]||'']);needCols(db,t);}
+      return out;
+    }
+    var popItems=[],popI=0;
+    function hidePop(){pop.hidden=true;popItems=[];}
+    function complete(){
+      var before=ed.value.slice(0,ed.selectionStart),m=/[\w$.]*$/.exec(before),word=m?m[0]:'';
+      if(!word){hidePop();return;}
+      var dot=word.lastIndexOf('.'),head=dot>=0?word.slice(0,dot):'',part=(dot>=0?word.slice(dot+1):word).toLowerCase(),pool=[],rs=refs();
+      if(dot>=0){
+        if(head===dbSel.value)pool=tables().map(function(r){return {v:r[0],k:'table'};});
+        else rs.forEach(function(r){if((r[1]===head||r[2]===head)&&cols(r[0],r[1]))pool=cols(r[0],r[1]).map(function(c){return {v:c,k:'column'};});});
+      }else{
+        rs.forEach(function(r){(cols(r[0],r[1])||[]).forEach(function(c){pool.push({v:c,k:r[1]});});});
+        tables().forEach(function(r){pool.push({v:r[0],k:'table'});});
+        (sqlCache[envSel.value]||[]).forEach(function(d){pool.push({v:d,k:'db'});});
+        SQL_KW.forEach(function(w){pool.push({v:w,k:'keyword'});});
+      }
+      var seen={},pre=[],mid=[];
+      pool.forEach(function(p){var l=p.v.toLowerCase();if(seen[l]||l===part)return;seen[l]=1;var i=l.indexOf(part);if(i===0)pre.push(p);else if(i>0&&part.length>1)mid.push(p);});
+      popItems=pre.concat(mid).slice(0,8);popI=0;
+      if(!popItems.length||(!part&&dot<0)){hidePop();return;}
+      pop.textContent='';
+      popItems.forEach(function(p,i){var r=el('div','sql-pi'+(i===0?' on':''));r.appendChild(el('span',null,p.v));r.appendChild(el('span','sql-n',p.k));
+        r.onmousedown=function(ev){ev.preventDefault();popI=i;accept();};pop.appendChild(r);});
+      var c=caret();pop.style.left=Math.min(c.left,edw.clientWidth-220)+'px';pop.style.top=c.top+'px';pop.hidden=false;
+    }
+    function accept(){
+      var p=popItems[popI];if(!p)return;var s=ed.selectionStart,before=ed.value.slice(0,s),m=/[\w$]*$/.exec(before),n=m?m[0].length:0;
+      ed.value=before.slice(0,before.length-n)+p.v+ed.value.slice(s);var at=s-n+p.v.length;ed.setSelectionRange(at,at);hidePop();refs();
+    }
+    function markPop(){for(var i=0;i<pop.children.length;i++)pop.children[i].className='sql-pi'+(i===popI?' on':'');}
+    /** Toạ độ con trỏ trong textarea: div gương cùng font/padding/độ rộng, đo vị trí một span đặt ở caret. */
+    function caret(){
+      var cs=getComputedStyle(ed),d=el('div'),props=['fontFamily','fontSize','lineHeight','padding','border','boxSizing','letterSpacing','wordSpacing','tabSize'];
+      props.forEach(function(k){d.style[k]=cs[k];});
+      d.style.position='absolute';d.style.visibility='hidden';d.style.whiteSpace='pre-wrap';d.style.wordWrap='break-word';d.style.width=ed.clientWidth+'px';
+      d.textContent=ed.value.slice(0,ed.selectionStart);var sp=el('span',null,'​');d.appendChild(sp);edw.appendChild(d);
+      var r={left:sp.offsetLeft,top:sp.offsetTop+sp.offsetHeight-ed.scrollTop+2};edw.removeChild(d);return r;
+    }
+    function runIt(){
+      hidePop();var q=ed.value.trim();if(!q)return;var env=envSel.value,seq=++sqlSeq,t0=Date.now();
+      pref.last=q;sqlSave(pref);stat.className='sql-stat';stat.textContent='Running on '+env+'…';res.textContent='';
+      var tick=setInterval(function(){if(seq===sqlSeq)stat.textContent='Running on '+env+'… '+Math.round((Date.now()-t0)/1000)+'s';},1000);
+      sqlQuery(env,q).then(function(r){
+        clearInterval(tick);if(seq!==sqlSeq||!sqlPane)return;
+        if(!r.ok){stat.className='sql-stat err';stat.textContent=r.error;return;}
+        stat.textContent=r.total+' row'+(r.total===1?'':'s')+' · '+(r.ms/1000).toFixed(1)+'s · '+env+(r.rows.length<r.total?' · showing first '+r.rows.length:'');
+        if(r.truncated){stat.className='sql-stat err';stat.textContent+=' · ⚠ output cut by the server — add a LIMIT';}
+        var tb=el('table','sql-grid'),hr=el('tr');r.cols.forEach(function(c){hr.appendChild(el('th',null,c));});
+        var th=el('thead');th.appendChild(hr);tb.appendChild(th);var bd=el('tbody');
+        r.rows.forEach(function(row){var tr=el('tr');row.forEach(function(v){var td=el('td',v==='NULL'?'null':null,v);td.title=v;tr.appendChild(td);});bd.appendChild(tr);});
+        tb.appendChild(bd);res.appendChild(tb);});
+    }
+    run.onclick=runIt;
+    ed.oninput=complete;ed.onblur=function(){setTimeout(hidePop,100);};ed.onscroll=hidePop;
+    ed.onkeydown=function(ev){
+      if(ev.key==='Enter'&&(ev.metaKey||ev.ctrlKey)){ev.preventDefault();runIt();return;}
+      if(pop.hidden)return;
+      if(ev.key==='ArrowDown'||ev.key==='ArrowUp'){ev.preventDefault();popI=(popI+(ev.key==='ArrowDown'?1:popItems.length-1))%popItems.length;markPop();}
+      else if(ev.key==='Tab'||ev.key==='Enter'){ev.preventDefault();accept();}
+      else if(ev.key==='Escape'){ev.preventDefault();ev.stopPropagation();hidePop();}
+      else if(ev.key==='ArrowLeft'||ev.key==='ArrowRight')hidePop();
+    };
+    envSel.onchange=loadDbs;dbSel.onchange=loadTables;
+    P.onkeydown=function(ev){if(ev.key==='Escape'){ev.stopPropagation();closeSql();}};
+    loadDbs();refs();if(isDesk())ed.focus();
   }
   /** Mã tính ở host (secret không bao giờ xuống trình duyệt). Sheet tự mở lại khi mã sớm nhất hết hạn — nếu nó vẫn đang mở. */
   var totpTimer=null;

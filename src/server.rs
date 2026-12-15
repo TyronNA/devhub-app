@@ -111,6 +111,7 @@ pub fn router(st: Arc<AppState>) -> Router {
         .route("/api/vpn", get(vpn))
         .route("/api/debug/stats", get(stats))
         .route("/api/totp", get(totp))
+        .route("/api/sql", get(sql_info).post(sql))
         .route("/api/rotate-token", post(rotate_token))
         .route("/api/agents/threads", get(agent_threads))
         .route("/api/choices", get(choices))
@@ -280,6 +281,16 @@ async fn vpn(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
 async fn totp(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
     if !st.authed(&h) { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad or missing token."); }
     match ask(&st, |reply| Cmd::Totp { reply }).await { Some(v) => ([(header::CACHE_CONTROL, "no-store")], Json(v)).into_response(), None => text(StatusCode::SERVICE_UNAVAILABLE, "hub down") }
+}
+async fn sql(State(st): State<Arc<AppState>>, h: HeaderMap, body: axum::body::Bytes) -> Response {
+    if !st.authed(&h) { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad or missing token."); }
+    let v = serde_json::from_slice::<Value>(&body).unwrap_or_default();
+    let req = (v["env"].as_str().unwrap_or("").to_string(), v["sql"].as_str().unwrap_or("").to_string());
+    match ask(&st, |reply| Cmd::Sql { req: Some(req), reply }).await { Some(r) => json_gz(&h, &r), None => text(StatusCode::SERVICE_UNAVAILABLE, "hub down") }
+}
+async fn sql_info(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
+    if !st.authed(&h) { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad or missing token."); }
+    match ask(&st, |reply| Cmd::Sql { req: None, reply }).await { Some(r) => ([(header::CACHE_CONTROL, "no-store")], Json(r)).into_response(), None => text(StatusCode::SERVICE_UNAVAILABLE, "hub down") }
 }
 /// Máy bấm giữ phiên (nhận cookie mới ngay trong response); mọi máy khác — kể cả cái đã mất — phải nhập lại passcode.
 async fn rotate_token(State(st): State<Arc<AppState>>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
