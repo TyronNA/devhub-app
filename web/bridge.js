@@ -95,7 +95,9 @@
       if(x.type==='sessionUpdated'&&x.session){
         rememberSession(x.session);
       }
-      if((x.type==='sessionSelected'||x.type==='sessionUpdated')&&x.session)curSid=x.session.provider+'|'+x.session.nativeSessionId;
+      if((x.type==='sessionSelected'||x.type==='sessionUpdated')&&x.session){var pk=curSid;curSid=x.session.provider+'|'+x.session.nativeSessionId;
+        // Codex rekey `pending:` → id thật chỉ báo bằng sessionUpdated: đổi khoá tab theo, không thì tab cũ kẹt ⏳ còn bấm cây lại đẻ tab trùng.
+        if(x.type==='sessionUpdated'&&pk&&pk!==curSid&&pk.indexOf(x.session.provider+'|pending:')===0)tabRekey(pk,curSid);}
       if(x.type==='draftSelected')curSid=null;
       if(x.type==='sessionSelected'||x.type==='draftSelected'||x.type==='sessionUpdated')markCurrent();
       if((x.type==='sessionSelected'||x.type==='sessionUpdated')&&x.session)tabUpsert(x.session,x.type==='sessionSelected');
@@ -430,8 +432,14 @@
     t.title=se.name||se.title||'chat'; t.provider=se.provider; t.status=se.status;
     tabSave(); renderTabs();
   }
+  function tabRekey(o,n){
+    var i=-1,j=-1; for(var q=0;q<tabs.length;q++){if(tabs[q].k===o)i=q;if(tabs[q].k===n)j=q;} if(i<0)return;
+    if(j>=0)tabs.splice(i,1); else tabs[i].k=n; tabSave();
+  }
   function tabSync(list){
     var by={},ch=false; for(var i=0;i<list.length;i++)by[list[i].provider+'|'+list[i].nativeSessionId]=list[i];
+    // `pending:` chỉ sống trong lượt đầu (đang chạy ⇒ luôn có trong list): vắng mặt = đã rekey/mồ côi, bỏ.
+    for(var r=tabs.length-1;r>=0;r--)if(tabs[r].k.indexOf('|pending:')>0&&!by[tabs[r].k]&&tabs[r].k!==curSid){tabs.splice(r,1);ch=true;}
     tabs.forEach(function(t){var x=by[t.k];if(x&&(x.status!==t.status||(x.name||x.title)!==t.title)){t.status=x.status;t.title=x.name||x.title;ch=true;}});
     if(ch){tabSave();renderTabs();}
   }
