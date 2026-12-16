@@ -113,13 +113,50 @@ pub async fn kill_tree(pid: u32) {
     let mut all = vec![pid]; all.extend(kids); signal(&all, "KILL");
 }
 
+/// Bản đầu có `--allow-account-switch`.
+const ACCOUNT_SWITCH_SINCE: [u64; 3] = [2, 1, 341];
+
+/// `"2.1.341 (Claude Code)"` → `[2,1,341]`.
+fn parse_version(s: &str) -> Option<[u64; 3]> {
+    let mut it = s.split_whitespace().next()?.split('.').map(|x| x.parse::<u64>().ok());
+    Some([it.next()??, it.next()??, it.next()??])
+}
+
+/// Đường dẫn thật của executable (tên trần thì dò PATH — PATH của app đã nạp từ login shell, main.rs).
+fn resolve_exe(exe: &str) -> Option<std::path::PathBuf> {
+    let p = crate::config::expand_home(exe);
+    let found = if p.components().count() > 1 { Some(p) } else { std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(&p)).find(|c| c.is_file()) };
+    found.and_then(|f| std::fs::canonicalize(f).ok())
+}
+
+/// Hỏi `--version` một lần; cache theo (đường dẫn thật, mtime) vì cài lại bản khác thì đổi cả hai.
+/// Dò hỏng ⇒ không truyền flag: thiếu flag chỉ hỏng resume khi đổi acc, thừa flag hỏng mọi resume.
+fn allows_account_switch(exe: &str) -> bool {
+    static CACHE: Mutex<Option<(std::path::PathBuf, Option<std::time::SystemTime>, bool)>> = Mutex::new(None);
+    let Some(path) = resolve_exe(exe) else { return false };
+    let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+    if let Some((p, m, ok)) = &*CACHE.lock().unwrap() { if *p == path && *m == mtime { return *ok; } }
+    let ok = probe_version(&path).map(|v| v >= ACCOUNT_SWITCH_SINCE).unwrap_or(false);
+    *CACHE.lock().unwrap() = Some((path, mtime, ok)); ok
+}
+
+/// stdin null + hạn 5s: wrapper/CLI lạ có thể chờ stdin hoặc treo, không được kẹt hub.
+fn probe_version(path: &std::path::Path) -> Option<[u64; 3]> {
+    let mut c = std::process::Command::new(path).arg("--version").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while c.try_wait().ok()?.is_none() { if std::time::Instant::now() > until { let _ = c.kill(); let _ = c.wait(); return None; } std::thread::sleep(std::time::Duration::from_millis(10)); }
+    let mut out = String::new(); std::io::Read::read_to_string(&mut c.stdout.take()?, &mut out).ok()?;
+    parse_version(out.trim())
+}
+
 impl ClaudeProc {
     /// `resume`=Some ⇒ `--resume`, không thì `--session-id key` (Dev Hub tự mint id cho Claude).
     pub fn spawn(cfg: &ClaudeConfig, key: &str, cwd: &str, resume: bool, model: Option<String>, effort: Option<String>, hub: UnboundedSender<ProcMsg>) -> std::io::Result<ClaudeProc> {
         let mut args: Vec<String> = ["--print", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose", "--include-partial-messages", "--replay-user-messages", "--permission-prompt-tool", "stdio"].iter().map(|s| s.to_string()).collect();
         // Acc theo project đổi được (account.rs) mà transcript dùng chung ~/.claude: từ 2.1.341 `-p --resume`
-        // dừng khi session do acc khác mở. Đổi acc là ý owner ⇒ luôn cho đi tiếp.
-        if resume { args.extend(["--resume".into(), key.into(), "--allow-account-switch".into()]); } else { args.extend(["--session-id".into(), key.into()]); }
+        // dừng khi session do acc khác mở. Đổi acc là ý owner ⇒ cho đi tiếp — nhưng CLI cũ hơn chết vì
+        // `unknown option`, mà npm vẫn có lúc hạ bản dưới chân app ⇒ chỉ truyền khi CLI đủ mới.
+        if resume { args.extend(["--resume".into(), key.into()]); if allows_account_switch(&cfg.executable) { args.push("--allow-account-switch".into()); } } else { args.extend(["--session-id".into(), key.into()]); }
         if !cfg.permission_mode.is_empty() { args.extend(["--permission-mode".into(), cfg.permission_mode.clone()]); }
         if let Some(m) = &model { args.extend(["--model".into(), m.clone()]); }
         if let Some(e) = &effort { args.extend(["--effort".into(), e.clone()]); }
@@ -232,4 +269,19 @@ impl ClaudeProc {
     pub fn interrupt(&self) { self.kill(Closing::Interrupt); }
     /// Thu hồi (idle/đổi option/tắt app): lượt đang chạy phải FAIL kèm lý do, không được về `done` câm.
     pub fn close(&self) { self.kill(Closing::Reclaim); }
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::*;
+    #[test]
+    fn allow_account_switch_chi_khi_cli_du_moi() {
+        assert_eq!(parse_version("2.1.341 (Claude Code)"), Some([2, 1, 341]));
+        assert!(parse_version("2.1.325 (Claude Code)").unwrap() < ACCOUNT_SWITCH_SINCE);
+        assert!(parse_version("2.2.0").unwrap() >= ACCOUNT_SWITCH_SINCE);
+        assert_eq!(parse_version("echo: hi"), None);
+        assert_eq!(parse_version(""), None);
+        // CLI thật đang cài trên máy (bỏ qua nếu không có).
+        if let Some(p) = resolve_exe("claude") { eprintln!("claude {:?} → {}", p, allows_account_switch("claude")); }
+    }
 }
