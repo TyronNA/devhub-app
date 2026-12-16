@@ -149,6 +149,13 @@ fn probe_version(path: &std::path::Path) -> Option<[u64; 3]> {
     parse_version(out.trim())
 }
 
+/// `autoCompact`: `"400k"` / `"1m"` / `"400000"` → số token; `auto`/rỗng/không hiểu ⇒ None (giữ cửa sổ CLI báo).
+fn compact_window(v: &str) -> Option<f64> {
+    let v = v.trim().to_ascii_lowercase();
+    let (n, mul) = if let Some(n) = v.strip_suffix('k') { (n, 1e3) } else if let Some(n) = v.strip_suffix('m') { (n, 1e6) } else { (v.as_str(), 1.0) };
+    n.trim().parse::<f64>().ok().map(|x| x * mul).filter(|x| *x > 0.0)
+}
+
 impl ClaudeProc {
     /// `resume`=Some ⇒ `--resume`, không thì `--session-id key` (Dev Hub tự mint id cho Claude).
     pub fn spawn(cfg: &ClaudeConfig, key: &str, cwd: &str, resume: bool, model: Option<String>, effort: Option<String>, hub: UnboundedSender<ProcMsg>) -> std::io::Result<ClaudeProc> {
@@ -182,9 +189,14 @@ impl ClaudeProc {
         }
         let out = child.stdout.take().expect("stdout");
         let (sh, k, stdin_tx) = (shared.clone(), key.to_string(), tx.clone());
+        let cap = compact_window(&cfg.auto_compact);
         tokio::spawn(async move {
             let mut parser = Parser::default(); let mut lines = BufReader::new(out).lines();
-            let emit = |e: Value| { let mut s = sh.lock().unwrap(); let t = e["type"].as_str().unwrap_or("");
+            let emit = |mut e: Value| {
+                // CLI báo cửa sổ thật của model (opus 1M) dù `--autocompact` compact sớm hơn ⇒ vòng không bao giờ
+                // xuống dưới ~60%. Mẫu số phải là chỗ thật sự bị compact.
+                if e["type"] == "usage" { if let (Some(c), Some(w)) = (cap, e["usage"]["contextWindowTokens"].as_f64()) { if c < w { e["usage"]["contextWindowTokens"] = json!(c); } } }
+                let mut s = sh.lock().unwrap(); let t = e["type"].as_str().unwrap_or("");
                 if !s.in_turn && t != "usage" { s.self_turn = t != "turn_done" && t != "error"; }
                 let in_turn = s.in_turn; drop(s); let _ = hub.send(ProcMsg::Event { key: k.clone(), event: e, in_turn }); };
             let mut read_err: Option<String> = None;
@@ -281,6 +293,8 @@ mod version_tests {
         assert!(parse_version("2.2.0").unwrap() >= ACCOUNT_SWITCH_SINCE);
         assert_eq!(parse_version("echo: hi"), None);
         assert_eq!(parse_version(""), None);
+        assert_eq!(compact_window("400k"), Some(400000.0)); assert_eq!(compact_window("1M"), Some(1e6));
+        assert_eq!(compact_window("350000"), Some(350000.0)); assert_eq!(compact_window("auto"), None); assert_eq!(compact_window(""), None);
         // CLI thật đang cài trên máy (bỏ qua nếu không có).
         if let Some(p) = resolve_exe("claude") { eprintln!("claude {:?} → {}", p, allows_account_switch("claude")); }
     }
