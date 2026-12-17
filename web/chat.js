@@ -969,7 +969,17 @@ document.addEventListener('dragover',e=>{if(!hasFiles(e))return;e.preventDefault
 document.addEventListener('drop',e=>{if(!hasFiles(e))return;e.preventDefault();dragDepth=0;dragMark(false);
   for(const f of e.dataTransfer.files||[])attachImage(f);$('input').focus()});
 // iOS không phát `paste` kèm file — file input là đường DUY NHẤT gắn ảnh trên điện thoại.
-on('attach','click',()=>$('file').click());
+// ✏️ bị ẩn ở đây (chat.css) ⇒ 📎 phải mở được cả bảng vẽ.
+const drawHidden=()=>{const d=$('draw');return !!d&&getComputedStyle(d).display==='none'};
+function closeAttMenu(){const m=$('attmenu');if(m)m.remove();document.removeEventListener('pointerdown',attMenuAway,true)}
+function attMenuAway(e){const m=$('attmenu');if(m&&!m.contains(e.target)&&e.target!==$('attach'))closeAttMenu()}
+on('attach','click',()=>{if(!drawHidden()){$('file').click();return}
+  if($('attmenu')){closeAttMenu();return}
+  const m=el('div');m.id='attmenu';
+  const item=(t,f)=>{const b=el('button',null,t);b.onclick=()=>{closeAttMenu();f()};m.appendChild(b)};
+  // file.click() phải nằm ngay trong handler chạm: iOS chặn mở picker nếu gọi trễ.
+  item('\u{1F5BC}\uFE0F Photo',()=>$('file').click());item('\u270F\uFE0F Draw',openSketch);
+  $('attach').parentNode.appendChild(m);document.addEventListener('pointerdown',attMenuAway,true)});
 on('file','change',()=>{const inp=$('file');const files=inp.files||[];
   for(const f of files)attachImage(f);
   inp.value='';});

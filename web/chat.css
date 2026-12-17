@@ -327,3 +327,8 @@ html.blurred #spinner{animation-play-state:paused}
 #sketch .sk-col{width:26px;height:26px;border-radius:50%;border:2px solid transparent;padding:0;cursor:pointer}
 #sketch .sk-col.on{border-color:var(--vscode-foreground)}
 #sketch canvas{flex:1;min-height:0;width:100%;background:#fff;touch-action:none;cursor:crosshair}
+/* Điện thoại: hàng composer đã vừa khít ở 390px khi có vòng quota — thêm nút là đẩy ↑ ra ngoài. Vẽ đi qua menu của 📎. */
+@media (hover:none) and (max-width:560px){#draw{display:none}}
+#attmenu{position:absolute;bottom:calc(100% + 6px);left:0;z-index:50;display:flex;flex-direction:column;min-width:140px;background:var(--vscode-editorWidget-background,var(--vscode-editor-background));border:1px solid var(--vscode-panel-border);border-radius:10px;box-shadow:0 4px 16px rgba(0,0,0,.18);overflow:hidden}
+#attmenu button{background:none;border:none;color:var(--vscode-foreground);font:inherit;font-size:15px;text-align:left;padding:12px 14px;cursor:pointer}
+#attmenu button+button{border-top:1px solid var(--vscode-panel-border)}
