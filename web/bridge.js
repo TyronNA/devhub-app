@@ -56,6 +56,11 @@
     if(lastProjectId)item.projectId=lastProjectId;
     try{localStorage.setItem(LAST,JSON.stringify(item));}catch(e){}
   }
+  /** Chat mới cũng phải nhớ: không thì lần nối lại kế (iOS ẩn app >10 s) khôi phục session cũ đè lên nháp. */
+  function rememberDraft(d){
+    if(!(d&&d.project&&d.project.id))return; lastProjectId=d.project.id;
+    try{localStorage.setItem(LAST,JSON.stringify({draft:true,provider:d.provider||'claude',projectId:d.project.id}));}catch(e){}
+  }
 
   function connect(){
     if(sse){try{sse.close();}catch(e){}}
@@ -72,12 +77,13 @@
         clientId=x.clientId; retry=0;
         // Client mới ở server là một tab trắng; gắn lại session cũ TRƯỚC khi xả outbox.
         var last=null; lastProjectId=null; try{last=JSON.parse(localStorage.getItem(LAST)||'null');}catch(e){}
-        if(!(last&&last.provider&&last.id)){flush();return;}
+        var asDraft=!!(last&&last.draft&&last.projectId);
+        if(!asDraft&&!(last&&last.provider&&last.id)){flush();return;}
         // Chờ server xác nhận rồi mới xả: flush ngay là đua với chính openSession vừa gửi.
         if(restoring)clearTimeout(restoring);
-        lastProjectId=last.projectId||null; restoreProjectId=lastProjectId; restorePhase='session';
+        lastProjectId=last.projectId||null; restoreProjectId=lastProjectId; restorePhase=asDraft?'project':'session';
         restoring=setTimeout(doneRestoring,5000);
-        POST({type:'openSession',provider:last.provider,id:last.id});
+        POST(asDraft?{type:'openProject',projectId:last.projectId,provider:last.provider}:{type:'openSession',provider:last.provider,id:last.id});
         return;
       }
       if(restoring&&x.type==='error'){
@@ -95,6 +101,7 @@
       if(x.type==='sessionUpdated'&&x.session){
         rememberSession(x.session);
       }
+      if(x.type==='draftSelected')rememberDraft(x.draft);
       if((x.type==='sessionSelected'||x.type==='sessionUpdated')&&x.session){var pk=curSid;curSid=x.session.provider+'|'+x.session.nativeSessionId;
         // Codex rekey `pending:` → id thật chỉ báo bằng sessionUpdated: đổi khoá tab theo, không thì tab cũ kẹt ⏳ còn bấm cây lại đẻ tab trùng.
         if(x.type==='sessionUpdated'&&pk&&pk!==curSid&&pk.indexOf(x.session.provider+'|pending:')===0)tabRekey(pk,curSid);}

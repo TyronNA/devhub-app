@@ -321,3 +321,9 @@ html.blurred #spinner{animation-play-state:paused}
 .toast-x:hover{opacity:1}
 @keyframes toastIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 @media (prefers-reduced-motion:reduce){.toast{animation:none}}
+#sketch{position:fixed;inset:0;z-index:1000;display:flex;flex-direction:column;background:var(--vscode-editor-background);padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+#sketch .sk-bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px 8px;border-bottom:1px solid var(--vscode-panel-border)}
+#sketch .sk-bar .spacer{flex:1}
+#sketch .sk-col{width:26px;height:26px;border-radius:50%;border:2px solid transparent;padding:0;cursor:pointer}
+#sketch .sk-col.on{border-color:var(--vscode-foreground)}
+#sketch canvas{flex:1;min-height:0;width:100%;background:#fff;touch-action:none;cursor:crosshair}

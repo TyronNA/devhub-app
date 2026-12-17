@@ -241,14 +241,25 @@ function saveState(){const s=state.session;const d=state.draft;
   const draft=(!s&&d&&d.workspace&&d.project)
     ?{draft:{workspaceId:d.workspace.id,projectId:d.project.id,provider:d.provider}}:{};
   vscode.setState(Object.assign(s?{provider:s.provider,nativeSessionId:s.nativeSessionId}:draft,
-    {model:state.model,effort:state.effort,draftText:draftText,atts:atts}))}
+    {model:state.model,effort:state.effort,draftText:draftText,atts:atts,composers:composers}))}
+/** Ô nhập chỉ có một cho cả trang: chữ gõ dở + ảnh của chat KHÁC nằm đây, chuyển chat thì đổi. */
+let composers={};
+const chatKey=(s,d)=>s?'s|'+s.provider+'|'+s.nativeSessionId:(d&&d.project)?'d|'+d.project.id+'|'+d.provider:'';
+function swapComposer(next){const cur=chatKey(state.session,state.draft);if(cur===next)return;
+  const t=$('input'),atts=pending.filter(a=>a.path).map(a=>a.path);
+  if(cur){if(t.value||atts.length)composers[cur]={t:t.value,a:atts};else delete composers[cur]}
+  const c=composers[next]||{t:'',a:[]};delete composers[next];
+  const ks=Object.keys(composers);for(let i=0;i<ks.length-30;i++)delete composers[ks[i]];
+  t.value=c.t||'';pending.length=0;for(const p2 of c.a||[])pending.push({path:p2,name:String(p2).split('/').pop()});
+  renderAttachments();measure();grow()}
 let saveTimer=null;
 function saveStateSoon(){if(saveTimer)return;saveTimer=setTimeout(()=>{saveTimer=null;saveState()},250)}
+// Chưa biết server gắn lại chat nào: cất phần của chat cũ vào `composers`, chat được mở trước tiên tự lấy ra.
 function restoreDraft(){const st=vscode.getState();if(!st)return;
-  if(typeof st.draftText==='string'&&st.draftText){$('input').value=st.draftText;measure();grow()}
-  if(Array.isArray(st.atts))for(const p2 of st.atts)
-    if(typeof p2==='string')pending.push({path:p2,name:String(p2).split('/').pop()});
-  renderAttachments()}
+  if(st.composers&&typeof st.composers==='object')composers=st.composers;
+  const k=st.nativeSessionId?chatKey(st,null):st.draft?'d|'+st.draft.projectId+'|'+st.draft.provider:'';
+  const a=Array.isArray(st.atts)?st.atts.filter(p2=>typeof p2==='string'):[];
+  if(k&&((typeof st.draftText==='string'&&st.draftText)||a.length))composers[k]={t:st.draftText||'',a:a}}
 /** Cùng ngưỡng với @media trong chat.css: ở đó composerbar là MỘT hàng chỉ vừa khi effort
  *  còn 3 ký tự. Cắt thẳng chứ không ellipsis — "med"/"hig" vẫn đọc ra, "me\u2026" thì không.
  *  Tên đầy đủ ở tooltip. `matchMedia` chứ không phải innerWidth: panel là iframe, bề rộng
@@ -718,13 +729,13 @@ function focusInput(){if(TOUCH)return;const a=document.activeElement;
 window.addEventListener('message',ev=>{const x=ev.data;
   // Tới sau transcript (panel cũ, hoặc trang mobile tải trước khi server có nó): vẽ lại cho media hiện.
   if(x.type==='mediaBase'){const b=String(x.base||'');if(b!==mediaBase){mediaBase=b;if(state.events.length)renderAll()}return}
-  if(x.type==='sessionSelected'){olderPending=false;const m=$('messages'),fromEnd=x.keepScroll?m.scrollHeight-m.scrollTop:0;
+  if(x.type==='sessionSelected'){olderPending=false;swapComposer(chatKey(x.session,null));const m=$('messages'),fromEnd=x.keepScroll?m.scrollHeight-m.scrollTop:0;
     state={session:x.session,draft:null,events:x.events||[],older:x.older||0,workspace:x.workspace,project:x.project,model:state.model,effort:state.effort,scm:state.scm};renderAll();
     // Tải thêm phía trên: giữ nguyên chỗ đang đọc thay vì nhảy xuống đáy như lúc mở session.
     if(x.keepScroll)m.scrollTop=m.scrollHeight-fromEnd;else focusInput()}
   else if(x.type==='olderEvents')prependOlder(x);
   else if(x.type==='toast')toast(x);
-  else if(x.type==='draftSelected'){state={session:null,draft:x.draft,events:[],workspace:x.draft.workspace,project:x.draft.project,model:state.model,effort:state.effort,scm:state.scm};renderAll();focusInput()}
+  else if(x.type==='draftSelected'){swapComposer(chatKey(null,x.draft));state={session:null,draft:x.draft,events:[],workspace:x.draft.workspace,project:x.draft.project,model:state.model,effort:state.effort,scm:state.scm};renderAll();focusInput()}
   else if(x.type==='sessionUpdated'){state.session=x.session;renderHeader()}
   else if(x.type==='event'){
     // Không remember: chỉ báo nhất thời, mở lại transcript không được thấy nó.
@@ -962,6 +973,41 @@ on('attach','click',()=>$('file').click());
 on('file','change',()=>{const inp=$('file');const files=inp.files||[];
   for(const f of files)attachImage(f);
   inp.value='';});
+/** Bảng vẽ: nét tay → PNG → `attachImage` như ảnh dán. Có ảnh đính kèm cuối thì vẽ đè lên nó (khoanh chỗ sai).
+ *  Nét lưu theo toạ độ CSS rồi vẽ lại cả bức mỗi lần undo/xoay màn hình — canvas không tự giữ nội dung khi đổi cỡ. */
+function openSketch(){if($('sketch'))return;
+  const src=pending.filter(a=>a.thumb).pop(),bgSrc=src&&src.thumb;let bg=null;
+  const box=el('div');box.id='sketch';const bar=el('div','sk-bar'),cv=document.createElement('canvas'),ctx=cv.getContext('2d');
+  const strokes=[];let cur=null,color='#e53935',fit=null;
+  const paint=(g,list)=>{g.lineCap='round';g.lineJoin='round';
+    for(const s2 of list){g.strokeStyle=s2.c;g.lineWidth=s2.w;g.beginPath();
+      s2.p.forEach((q,i)=>i?g.lineTo(q[0],q[1]):g.moveTo(q[0],q[1]));if(s2.p.length===1)g.lineTo(s2.p[0][0]+.1,s2.p[0][1]);g.stroke()}};
+  const draw=()=>{const r=window.devicePixelRatio||1,w=cv.clientWidth,h=cv.clientHeight;
+    if(cv.width!==Math.round(w*r)||cv.height!==Math.round(h*r)){cv.width=Math.round(w*r);cv.height=Math.round(h*r)}
+    ctx.setTransform(r,0,0,r,0,0);ctx.fillStyle='#fff';ctx.fillRect(0,0,w,h);fit=null;
+    if(bg){const k=Math.min(w/bg.naturalWidth,h/bg.naturalHeight,1);fit={x:(w-bg.naturalWidth*k)/2,y:(h-bg.naturalHeight*k)/2,w:bg.naturalWidth*k,h:bg.naturalHeight*k};ctx.drawImage(bg,fit.x,fit.y,fit.w,fit.h)}
+    paint(ctx,strokes)};
+  const pt=e=>{const b=cv.getBoundingClientRect();return [e.clientX-b.left,e.clientY-b.top]};
+  cv.addEventListener('pointerdown',e=>{e.preventDefault();try{cv.setPointerCapture(e.pointerId)}catch(_){}
+    cur={c:color,w:color==='#fff'?18:4,p:[pt(e)]};strokes.push(cur);draw()});
+  cv.addEventListener('pointermove',e=>{if(!cur)return;e.preventDefault();cur.p.push(pt(e));draw()});
+  const end=()=>{cur=null};cv.addEventListener('pointerup',end);cv.addEventListener('pointercancel',end);
+  const close=()=>{window.removeEventListener('resize',draw);box.remove()};
+  const btn=(t,f,title)=>{const b=el('button','chip ghost',t);if(title)b.title=title;b.onclick=f;bar.appendChild(b);return b};
+  const cols=[];[['#e53935','Red'],['#111','Black'],['#1e88e5','Blue'],['#fff','Eraser']].forEach(([c,n])=>{
+    const b=el('button','sk-col'+(c===color?' on':''));b.title=n;b.style.background=c;if(c==='#fff')b.style.boxShadow='inset 0 0 0 1px #999';
+    b.onclick=()=>{color=c;cols.forEach(x=>x.classList.toggle('on',x===b))};cols.push(b);bar.appendChild(b)});
+  btn('\u21B6',()=>{strokes.pop();draw()},'Undo');btn('Clear',()=>{strokes.length=0;draw()});
+  bar.appendChild(el('span','spacer'));btn('Cancel',close);
+  btn('Attach',()=>{if(!strokes.length&&!bg){close();return}
+    // Có ảnh nền: xuất đúng cỡ gốc của ảnh (vẽ lại nét theo tỉ lệ) và THAY ảnh gốc — chụp lại khung màn hình là mất chữ nhỏ.
+    let out=cv;if(fit){const k=bg.naturalWidth/fit.w;out=document.createElement('canvas');out.width=bg.naturalWidth;out.height=bg.naturalHeight;
+      const g=out.getContext('2d');g.drawImage(bg,0,0);g.setTransform(k,0,0,k,-fit.x*k,-fit.y*k);paint(g,strokes)}
+    out.toBlob(b=>{if(!b){showError('Không xuất được hình vẽ.');return}b.name='sketch-'+Date.now()+'.png';
+      const i=pending.indexOf(src);if(fit&&i>=0)pending.splice(i,1);attachImage(b);close()},'image/png')});
+  box.appendChild(bar);box.appendChild(cv);document.body.appendChild(box);window.addEventListener('resize',draw);
+  if(bgSrc){const im=new Image();im.onload=()=>{bg=im;draw()};im.src=bgSrc}draw()}
+on('draw','click',openSketch);
 function send(){const t=$('input');const typed=t.value.trim();
   if(pending.some(a=>!a.path)){showError('Ảnh đang được lưu. Đợi một chút rồi gửi lại.');return}
   const paths=pending.filter(a=>a.path).map(a=>a.path);
