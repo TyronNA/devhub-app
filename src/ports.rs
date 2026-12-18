@@ -98,7 +98,7 @@ mod tests {
     }
     #[test]
     fn ghim_sang_pinned_va_khong_gop_trung_ten() {
-        let pr = |id: &str, r: &str| Project { id: id.into(), workspace_id: "w".into(), name: "api".into(), root_path: r.into(), git_root: None, created_at: 0.0, updated_at: 0.0 };
+        let pr = |id: &str, r: &str| Project { id: id.into(), workspace_id: "w".into(), name: "api".into(), root_path: r.into(), git_root: None, created_at: 0.0, updated_at: 0.0, chrome_profile: None };
         let projects = vec![pr("a", "/x/api"), pr("b", "/y/api")];
         let procs = vec![Proc { pid: 1, command: "node".into(), cwd: Some("/x/api".into()), ports: vec![3000, 3001] }, Proc { pid: 2, command: "node".into(), cwd: Some("/y/api".into()), ports: vec![4000] }, Proc { pid: 3, command: "ControlCe".into(), cwd: None, ports: vec![5000] }];
         let g = group(&procs, &projects, &[3001].into_iter().collect());

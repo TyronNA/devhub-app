@@ -688,10 +688,11 @@
     });
   }
   function projectActions(p,wsName){
-    openSheet(p.name,[{label:'New Claude chat',value:'claude'},{label:'New Codex chat',value:'codex'},{label:'Reveal in Finder',value:'reveal'},
+    openSheet(p.name,[{label:'New Claude chat',value:'claude'},{label:'New Codex chat',value:'codex'},{label:'Reveal in Finder',value:'reveal'},{label:'Chrome profile\u2026',description:p.chromeProfile||'Default browser',value:'chrome'},
       {label:'Rename workspace \u201C'+wsName+'\u201D\u2026',value:'rws'},{label:'Remove from Dev Hub\u2026',description:p.rootPath,value:'rm'}],function(it){
       if(it.value==='claude'||it.value==='codex')POST({type:'openProject',projectId:p.id,provider:it.value});
       else if(it.value==='reveal')POST({type:'revealProject',projectId:p.id});
+      else if(it.value==='chrome')openInput('Chrome profile for '+p.name,p.chromeProfile||'','Profile 1 \u2014 folder name from chrome://version; empty = default browser',function(v){POST({type:'setChromeProfile',projectId:p.id,profile:v});});
       else if(it.value==='rws')openInput('Rename workspace',wsName,'',function(v){if(v.trim())POST({type:'renameWorkspace',workspaceId:p.workspaceId,name:v});});
       else if(it.value==='rm')openSheet('Remove '+p.name+'?',[{label:'Remove',description:'Claude/Codex history on disk is kept',value:'yes'},{label:'Cancel',value:'no'}],
         function(c){if(c.value==='yes')POST({type:'removeProject',projectId:p.id});});
@@ -1106,7 +1107,8 @@
         if(LOCAL[msg.type]){LOCAL[msg.type]();return;}
         // href đến từ markdown do agent sinh ra: chỉ http(s), y như host lọc ở webviewProtocol.
         if(msg.type==='openLink'){
-          if(/^https?:\/\//i.test(String(msg.href||'')))window.open(msg.href,'_blank','noopener');
+          // Cửa sổ desktop: server mở hộ để chọn đúng Chrome profile của project (hub.rs openLink).
+          if(/^https?:\/\//i.test(String(msg.href||''))){if(/DevHubDesk/.test(navigator.userAgent))POST({type:'openLink',href:msg.href});else window.open(msg.href,'_blank','noopener');}
           else inbound({type:'error',message:'Refused to open a non-http link: '+String(msg.href||'').slice(0,200)});
           return;
         }

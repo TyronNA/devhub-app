@@ -41,6 +41,9 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_root: Option<String>,
     pub created_at: f64, pub updated_at: f64,
+    /// Thư mục profile Chrome ("Profile 1") để mở link từ chat của project này; None = trình duyệt mặc định.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chrome_profile: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -161,8 +164,11 @@ impl Store {
         if !self.workspaces.workspaces.iter().any(|w| w.id == workspace_id) { return Err("Workspace not found".into()); }
         let key = crate::claude::history::path_key(&root);
         if self.workspaces.projects.iter().any(|p| p.workspace_id == workspace_id && crate::claude::history::path_key(&p.root_path) == key) { return Err("Project already exists in workspace".into()); }
-        let now = now_ms(); let p = Project { id: uuid::Uuid::new_v4().to_string(), workspace_id: workspace_id.into(), name, root_path: root, git_root, created_at: now, updated_at: now };
+        let now = now_ms(); let p = Project { id: uuid::Uuid::new_v4().to_string(), workspace_id: workspace_id.into(), name, root_path: root, git_root, created_at: now, updated_at: now, chrome_profile: None };
         self.workspaces.projects.push(p.clone()); self.save_workspaces(); Ok(p)
+    }
+    pub fn set_chrome_profile(&mut self, id: &str, profile: Option<String>) -> Option<()> {
+        let p = self.workspaces.projects.iter_mut().find(|p| p.id == id)?; p.chrome_profile = profile; p.updated_at = now_ms(); self.save_workspaces(); Some(())
     }
     /// Chỉ gỡ khỏi Dev Hub; lịch sử gốc của Claude/Codex không bị đụng.
     pub fn remove_project(&mut self, id: &str) -> Option<()> {

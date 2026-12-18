@@ -202,7 +202,7 @@ mod tests {
     }
     #[test]
     fn khop_project_dai_nhat() {
-        let mk = |id: &str, r: &str| Project { id: id.into(), workspace_id: "w".into(), name: id.into(), root_path: r.into(), git_root: None, created_at: 0.0, updated_at: 0.0 };
+        let mk = |id: &str, r: &str| Project { id: id.into(), workspace_id: "w".into(), name: id.into(), root_path: r.into(), git_root: None, created_at: 0.0, updated_at: 0.0, chrome_profile: None };
         let ps = vec![mk("cha", "/a"), mk("con", "/a/b")];
         assert_eq!(project_for_cwd(&ps, "/a/b/c").unwrap().id, "con");
         assert!(project_for_cwd(&ps, "/ab").is_none());

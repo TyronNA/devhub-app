@@ -1121,7 +1121,29 @@ impl Hub {
                 let mut c = std::process::Command::new(opener); c.arg(&pr.root_path).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
                 crate::agents::spawn_reaped(c).map_err(|e| e.to_string())?;
             }
-            _ => {} // openFile/openLink/pick* do bridge tự xử phía trình duyệt / cửa sổ.
+            "setChromeProfile" => {
+                let id = id_ok(&m["projectId"]).unwrap_or_default();
+                let v = m["profile"].as_str().unwrap_or("").trim().to_string();
+                if !v.is_empty() && !chrome_profile_ok(&v) { return Err("Chrome profile = tên thư mục như \"Profile 1\" (xem chrome://version).".into()); }
+                self.store.set_chrome_profile(&id, (!v.is_empty()).then_some(v)).ok_or("That project is gone.")?;
+                self.sessions_changed();
+            }
+            // Chỉ cửa sổ desktop gửi (điện thoại tự window.open): chat thuộc project có Chrome profile ⇒ mở đúng profile đó.
+            "openLink" => {
+                let href = m["href"].as_str().unwrap_or("");
+                if !(href.starts_with("https://") || href.starts_with("http://")) { return Err("Refused to open a non-http link.".into()); }
+                // Đọc lại từ store: c.project là bản chụp lúc mở chat, đổi profile sau đó sẽ không thấy.
+                let prof = self.clients.get(client).and_then(|c| c.project.as_ref()).and_then(|p| self.store.project(&p.id)).and_then(|p| p.chrome_profile.clone());
+                let mut c = std::process::Command::new(if cfg!(target_os = "macos") { "open" } else { "xdg-open" });
+                match prof {
+                    // -n: Chrome đang chạy thì `open -a` bỏ qua --args; bản mới chuyển URL sang tiến trình cũ rồi thoát.
+                    Some(p) if cfg!(target_os = "macos") => { c.args(["-na", "Google Chrome", "--args"]).arg(format!("--profile-directory={p}")).arg(href); }
+                    _ => { c.arg(href); }
+                }
+                c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+                crate::agents::spawn_reaped(c).map_err(|e| e.to_string())?;
+            }
+            _ => {} // openFile/pick* do bridge tự xử phía trình duyệt / cửa sổ.
         }
         Ok(())
     }
@@ -1260,9 +1282,17 @@ impl Hub {
     }
 }
 
+/// Chrome nhận `--profile-directory` là đường dẫn tương đối dưới thư mục dữ liệu: chặn `/`, `..` để không tạo profile lạc chỗ.
+fn chrome_profile_ok(v: &str) -> bool { v.len() <= 64 && v != ".." && v.chars().all(|c| c.is_ascii_alphanumeric() || c == ' ' || c == '_' || c == '-') }
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ten_chrome_profile() {
+        assert!(chrome_profile_ok("Profile 1") && chrome_profile_ok("Default"));
+        assert!(!chrome_profile_ok("../x") && !chrome_profile_ok("a/b") && !chrome_profile_ok(&"x".repeat(65)));
+    }
     #[test]
     fn don_attachment_cu() {
         let d = std::env::temp_dir().join(format!("dh-prune-{}", std::process::id())); std::fs::create_dir_all(&d).unwrap();
