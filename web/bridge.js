@@ -436,7 +436,7 @@
     if(!t){if(!add)return;t={k:k};tabs.push(t);
       // Quá trần thì bỏ tab cũ nhất không phải tab đang xem.
       while(tabs.length>TABS_MAX){var j=0;while(j<tabs.length&&tabs[j].k===k)j++;tabs.splice(j,1);}}
-    t.title=se.name||se.title||'chat'; t.provider=se.provider; t.status=se.status;
+    t.title=se.name||se.title||'chat'; t.provider=se.provider; t.status=se.status; if(se.projectName||se.cwd)t.repo=se.projectName||se.cwd;
     tabSave(); renderTabs();
   }
   function tabRekey(o,n){
@@ -447,7 +447,7 @@
     var by={},ch=false; for(var i=0;i<list.length;i++)by[list[i].provider+'|'+list[i].nativeSessionId]=list[i];
     // `pending:` chỉ sống trong lượt đầu (đang chạy ⇒ luôn có trong list): vắng mặt = đã rekey/mồ côi, bỏ.
     for(var r=tabs.length-1;r>=0;r--)if(tabs[r].k.indexOf('|pending:')>0&&!by[tabs[r].k]&&tabs[r].k!==curSid){tabs.splice(r,1);ch=true;}
-    tabs.forEach(function(t){var x=by[t.k];if(x&&(x.status!==t.status||(x.name||x.title)!==t.title)){t.status=x.status;t.title=x.name||x.title;ch=true;}});
+    tabs.forEach(function(t){var x=by[t.k];if(x&&(x.status!==t.status||(x.name||x.title)!==t.title||(x.projectName&&x.projectName!==t.repo))){t.status=x.status;t.title=x.name||x.title;if(x.projectName)t.repo=x.projectName;ch=true;}});
     if(ch){tabSave();renderTabs();}
   }
   function tabClose(k){
@@ -456,14 +456,23 @@
     if(k===curSid){var n=tabs[i]||tabs[i-1]; if(n)openPicked({value:n.k}); else POST({type:'newTab'});}
     renderTabs();
   }
+  // Tên repo ngắn cho tab: ≤10 ký tự giữ nguyên; dài và ≥3 khúc ⇒ chữ đầu (entro-auto-workflow → EAW); còn lại lấy khúc đầu.
+  function tabRepo(r){
+    if(!r)return ''; r=String(r).replace(/\/+$/,''); r=r.slice(r.lastIndexOf('/')+1).replace(/\.(com|io|org|net|app|dev)$/i,'');
+    if(r.length<=10)return r;
+    var w=r.replace(/([a-z])([A-Z])/g,'$1 $2').split(/[-_. ]+/).filter(Boolean);
+    return w.length>=3?w.map(function(x){return x[0];}).join('').toUpperCase():w[0].slice(0,10);
+  }
+  function tabShort(s){var w=String(s||'').trim().split(/\s+/);return w.length>5?w.slice(0,5).join(' '):w.join(' ');}
   function renderTabs(){
     if(!isDesk())return;
     if(!tabBar){tabBar=document.createElement('div');tabBar.id='tabs';var h=document.querySelector('header');if(!h)return;h.parentNode.insertBefore(tabBar,h);}
     tabBar.textContent='';
     tabs.forEach(function(t){
-      var b=document.createElement('div'); b.className='tab'+(t.k===curSid?' on':''); b.title=t.title+(t.status?' \u00B7 '+t.status:'');
+      var b=document.createElement('div'); b.className='tab'+(t.k===curSid?' on':''); b.title=(t.repo?tabRepo(t.repo)+' \u00B7 ':'')+t.title+(t.status?' \u00B7 '+t.status:'');
       var ic=document.createElement('span'); ic.className='tab-ic'; if(t.status==='running')ic.textContent='\u23F3'; else ic.appendChild(provIcon(t.provider)); b.appendChild(ic);
-      var l=document.createElement('span'); l.className='tab-label'; l.textContent=t.title; b.appendChild(l);
+      var rp=tabRepo(t.repo); if(rp){var r=document.createElement('span'); r.className='tab-repo'; r.textContent=rp; b.appendChild(r);}
+      var l=document.createElement('span'); l.className='tab-label'; l.textContent=tabShort(t.title); b.appendChild(l);
       var x=document.createElement('button'); x.className='tab-x'; x.textContent='\u00D7'; x.title='Close tab (the chat keeps running)';
       x.onclick=function(ev){ev.stopPropagation();tabClose(t.k);}; b.appendChild(x);
       b.onclick=function(){if(t.k!==curSid)openPicked({value:t.k});};
