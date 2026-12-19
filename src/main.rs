@@ -12,6 +12,7 @@ mod vpn;
 mod server;
 mod sql;
 mod store;
+mod term;
 mod window;
 #[cfg(target_os = "macos")]
 mod chromium;
@@ -103,6 +104,7 @@ fn main() {
     let focus_tx = hub_tx.clone(); let run_tx = hub_tx.clone();
     let shutdown = move |rt: &tokio::runtime::Runtime| {
         eprintln!("devhub: tắt êm — ghi store, đóng CLI");
+        term::kill_all();
         rt.block_on(async {
             let (tx, rx) = tokio::sync::oneshot::channel();
             if hub_tx.send(hub::Cmd::Shutdown { reply: tx }).is_ok() { let _ = tokio::time::timeout(std::time::Duration::from_secs(3), rx).await; }

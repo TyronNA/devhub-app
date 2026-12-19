@@ -18,7 +18,7 @@ fs.writeFileSync(path.join(data,'devhub','sessions.json'),JSON.stringify({versio
 let fails=0;const ok=(c,m)=>{console.log((c?'✅ ':'❌ ')+m);if(!c)fails++;};
 const srv=spawn(bin,['--headless','--port','0'],{env:{...process.env,DEVHUB_DATA_DIR:data,CLAUDE_CONFIG_DIR:path.join(tmp,'claude'),FAKE_LOG:log,FAKE_CODEX_LOG:clog}});
 let base;const ready=new Promise(r=>{srv.stderr.on('data',d=>{const m=/http:\/\/127\.0\.0\.1:(\d+)/.exec(String(d));if(m&&!base){base='http://127.0.0.1:'+m[1];r();}});});
-const msgs=[];let waiters=[];
+const msgs=[];let waiters=[];let firstSid='';
 function waitFor(pred,ms=8000){const hit=msgs.find(pred);if(hit)return Promise.resolve(hit);return new Promise((res,rej)=>{const t=setTimeout(()=>rej(new Error('timeout: '+pred)),ms);waiters.push({pred,res:x=>{clearTimeout(t);res(x);}});});}
 function take(){msgs.length=0;}
 (async()=>{try{
@@ -41,7 +41,7 @@ function take(){msgs.length=0;}
   ok(rc.cwd===proj&&rc.output.includes(fs.realpathSync(proj))&&rc.output.includes('err-line')&&rc.ok===false&&!rc.timedOut,'runCommand: chạy ở root project, gộp stderr, exit≠0 → ok false');
   take();await post({type:'runCommand',cmd:'read x; echo got:$x'});const rc2=await waitFor(x=>x.type==="commandDone");ok(rc2.output.trim()==='got:','runCommand: không có stdin → read nhận EOF, không treo');
   await post({type:'sendPrompt',text:'hello'});
-  const sel=await waitFor(x=>x.type==='sessionSelected');const sid=sel.session.nativeSessionId;ok(sel.session.status==='running','lượt đầu: session running');
+  const sel=await waitFor(x=>x.type==='sessionSelected');const sid=sel.session.nativeSessionId;firstSid=sid;ok(sel.session.status==='running','lượt đầu: session running');
   await waitFor(x=>x.type==='event'&&x.event.type==='turn_done');
   const done=await waitFor(x=>x.type==='sessionUpdated'&&x.session.status==='done');ok(done.session.usage&&done.session.usage.inputTokens===10,'xong lượt: status done + usage cộng vào');
   ok(msgs.some(x=>x.type==='event'&&x.event.type==='assistant_delta'&&x.event.text==='hello'),'delta stream tới client');
@@ -214,6 +214,20 @@ function take(){msgs.length=0;}
   await new Promise(r=>setTimeout(r,500));const s3=m3.find(x=>x.type==='sessionSelected');
   ok(s3&&s3.session.nativeSessionId===cid,'mở theo id pending: cũ → alias sang id thật');
   rd3.cancel().catch(()=>{});
+  // ---------- trần lượt theo acc (maxConcurrentTurns mặc định 4) ----------
+  {const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+   const fill=async tag=>{for(let i=0;i<4;i++){take();await post({type:'openProject',projectId:'p1'});await waitFor(x=>x.type==='draftSelected');await post({type:'sendPrompt',text:'slow '+tag+i});await waitFor(x=>x.type==='sessionSelected');}};
+   const doneTitled=async t=>{for(let i=0;i<100;i++){const ss=(await (await fetch(base+'/api/sessions',{headers:H})).json()).sessions;if(ss.some(s=>s.title===t&&s.status==='done'))return true;await sleep(100);}return false;};
+   await fill('a');take();await post({type:'openProject',projectId:'p1'});await waitFor(x=>x.type==='draftSelected');
+   await post({type:'sendPrompt',text:'fifth'});const wq=await waitFor(x=>x.type==='queue'&&x.items.length===1);
+   ok(/already has 4 turns/.test(wq.waiting||'')&&wq.items[0].text==='fifth'&&!msgs.some(x=>x.type==='error'),'claude đủ 4 lượt → chat thứ 5 xếp hàng chờ, không báo lỗi');
+   take();await post({type:'openProject',projectId:'p1',provider:'codex'});await waitFor(x=>x.type==='draftSelected');await post({type:'sendPrompt',text:'codex free'});
+   ok(!!await waitFor(x=>x.type==='sessionUpdated'&&x.session.provider==='codex'&&x.session.status==='done'),'codex là acc khác → chạy ngay dù claude đầy');
+   ok(await doneTitled('fifth'),'có slot → chat thứ 5 tự chạy dù tab đã chuyển đi');
+   await fill('b');take();await post({type:'openProject',projectId:'p1'});await waitFor(x=>x.type==='draftSelected');
+   await post({type:'sendPrompt',text:'sixth'});await waitFor(x=>x.type==='queue'&&x.items.length===1&&x.waiting);
+   const sel=await waitFor(x=>x.type==='sessionSelected'&&x.session.title==='sixth',8000);ok(!!sel,'tab vẫn đứng ở draft → tự chuyển sang chat vừa được chạy');
+   ok(await doneTitled('sixth'),'chat chờ chạy xong');}
   // ---------- VPN ----------
   let vp=await (await fetch(base+'/api/vpn',{headers:H})).json();ok(vp.vpn.length===1&&vp.vpn[0].connected===false,'/api/vpn: office down');
   take();await post({type:'vpnUp',name:'office',otp:'12; rm -rf ~'});ok(!!await waitFor(x=>x.type==='error'&&/OTP/.test(x.message)),'OTP không phải số → từ chối trước khi chạy shell');
@@ -254,7 +268,7 @@ function take(){msgs.length=0;}
 }catch(e){ok(false,'lỗi: '+(e.stack||e));console.log('  error gần nhất:',JSON.stringify(msgs.filter(x=>x.type==='error'||x.event?.type==='error').slice(-3)));}
   srv.kill('SIGINT');await new Promise(r=>srv.on('exit',r));
   const saved=JSON.parse(fs.readFileSync(path.join(data,'devhub','sessions.json'),'utf8'));
-  const sc=saved.sessions.filter(s=>s.provider==='claude');ok(sc.length===1&&sc[0].model==='sonnet','tắt app → sessions.json đã ghi (model sonnet)');
+  const sc=saved.sessions.filter(s=>s.provider==='claude'&&s.nativeSessionId===firstSid);ok(sc.length===1&&sc[0].model==='sonnet','tắt app → sessions.json đã ghi (model sonnet)');
   const live=require('child_process').execSync('ps -axo pid=,command=').toString().split('\n').filter(l=>(l.includes(fake)||l.includes(fakeCodex))&&!l.includes('ps -axo'));
   ok(live.length===0,'không còn process CLI giả nào sau khi tắt ('+live.length+')');
   // Mở lại app: tin chưa gửi hiện thành cảnh báo khi mở session, không tự chạy.

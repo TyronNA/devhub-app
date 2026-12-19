@@ -72,6 +72,11 @@ struct Client {
 }
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Queued { text: String, images: Vec<String> }
+/// Lượt đợi slot vì acc của nó đã chạy đủ `max_concurrent_turns`. FIFO, xả mỗi khi có lượt kết thúc.
+/// Chat cũ: tin nằm trong hàng chờ của session, ở đây chỉ giữ khoá. Chat mới (draft): giữ luôn tin + draft — người dùng
+/// chuyển sang chat khác trong lúc chờ thì `new_draft` xoá hàng chờ `draft:` nhưng tin này vẫn chạy.
+fn new_key(project: &str, provider: &str) -> String { format!("new:{project}\u{0}{provider}") }
+enum Waiting { Resume(String), New { client: String, draft: Draft, model: Option<String>, effort: Option<String>, item: Queued } }
 struct Perm { provider: String, sid: String, input: Value, req: Value }
 /// Một process codex (exec một lượt, hoặc app-server lúc nén). `sid` đổi khi rekey.
 /// Cache chip git theo root: `at` = lần đọc xong gần nhất (ms), `inflight` = single-flight.
@@ -185,6 +190,7 @@ pub struct Hub {
     cancelled: HashSet<String>,
     retired: HashSet<String>,
     queues: HashMap<String, Vec<Queued>>,
+    waiting: VecDeque<Waiting>,
     /// Hàng chờ còn lại từ lần chạy trước (đọc từ queues.json), chờ được báo khi session mở lại.
     stale_queues: HashMap<String, Vec<Queued>>,
     queues_saved: String,
@@ -208,6 +214,8 @@ pub struct Hub {
     cli_drifts: Vec<Value>,
     ticks: u64,
     scanning: bool,
+    /// Đang tắt: các lượt bị đóng sẽ báo xong ⇒ KHÔNG được xả hàng chờ (spawn CLI mới lúc thoát, rồi Tick ghi đè queues.json thành rỗng).
+    quitting: bool,
 }
 
 const ATTACHMENT_TTL_SECS: u64 = 30 * 24 * 3600;
@@ -245,10 +253,10 @@ pub fn start(cfg: Config, data: PathBuf) -> UnboundedSender<Cmd> {
     let pins = std::fs::read(data.join("devhub").join("ports.json")).ok().and_then(|b| serde_json::from_slice::<Vec<u16>>(&b).ok()).unwrap_or_default().into_iter().collect();
     let totp = crate::totp::load(&data.join("devhub"));
     let hub = Hub { cfg, data, store, clients: HashMap::new(), buffers: Buffers::default(), loading: HashMap::new(), perms: HashMap::new(), procs: HashMap::new(),
-        active: HashSet::new(), out_of_turn: HashSet::new(), saw_error: HashSet::new(), cancelled: HashSet::new(), retired: HashSet::new(), queues: HashMap::new(), stale_queues, queues_saved: String::new(),
+        active: HashSet::new(), out_of_turn: HashSet::new(), saw_error: HashSet::new(), cancelled: HashSet::new(), retired: HashSet::new(), queues: HashMap::new(), waiting: VecDeque::new(), stale_queues, queues_saved: String::new(),
         seen: VecDeque::new(), known_slash, scan: Arc::new(history::ScanCache::default()), tx: tx.clone(), proc_tx, codex_tx, cturns: HashMap::new(), warm_codex: HashMap::new(), next_turn: 1,
         compacting: HashSet::new(), cscan: Arc::new(chistory::ScanCache::default()), aliases: HashMap::new(),
-        pins, git: HashMap::new(), focused: None, totp, cli_drifts: vec![], ticks: 0, scanning: false };
+        pins, git: HashMap::new(), focused: None, totp, cli_drifts: vec![], ticks: 0, scanning: false, quitting: false };
     // Actor panic thì app còn sống mà vô dụng ("hub down"); thoát mã lỗi để launchd mở lại.
     let actor = tokio::spawn(hub.run(rx));
     tokio::spawn(async move { if let Err(e) = actor.await { if e.is_panic() { eprintln!("devhub: hub panic — thoát (70) để launchd mở lại"); std::process::exit(70); } } });
@@ -335,6 +343,7 @@ impl Hub {
                 Cmd::Git { root, status } => self.on_git(root, status),
                 Cmd::Tick => self.tick(),
                 Cmd::Shutdown { reply } => {
+                    self.quitting = true;
                     for id in self.perms.keys().cloned().collect::<Vec<_>>() { self.settle(&id, false, None, false, None); }
                     self.save_queues();
                     for p in self.procs.values() { p.close(); }
@@ -372,12 +381,78 @@ impl Hub {
         } }
         self.known_slash.clone()
     }
+    /// Acc chạy lượt: codex theo provider (mỗi provider một CODEX_HOME), claude theo file acc phụ — cùng luật wrapper dùng lúc spawn.
+    fn account_of(&self, provider: &str, cwd: &str) -> String {
+        if codex::is_codex(provider) { return provider.into(); }
+        let f = &self.cfg.claude.alt_account_file;
+        if !f.is_empty() && account::alt_root_for(f, cwd).is_some() { "claude-alt".into() } else { "claude".into() }
+    }
+    fn account_name(&self, acct: &str) -> String {
+        let c = &self.cfg.claude;
+        match acct { "claude-alt" => format!("Claude {}", c.alt_account_name), "claude" if !c.alt_account_file.is_empty() => format!("Claude {}", c.default_account_name), a => codex::label(a).to_string() }
+    }
+    fn running_on(&self, acct: &str) -> usize {
+        self.active.iter().filter(|k| k.split_once('\u{0}').and_then(|(p, sid)| self.store.get(p, sid)).map(|s| self.account_of(&s.provider, &s.cwd) == acct).unwrap_or(false)).count()
+    }
+    fn has_room(&self, provider: &str, cwd: &str) -> bool { self.running_on(&self.account_of(provider, cwd)) < self.cfg.max_concurrent_turns.max(1) }
+    fn full_msg(&self, provider: &str, cwd: &str) -> String {
+        format!("{} already has {} turns running — this one starts automatically when one finishes.", self.account_name(&self.account_of(provider, cwd)), self.cfg.max_concurrent_turns.max(1))
+    }
+    /// Cho đường không xếp hàng (/compact): báo đầy, không hứa tự chạy.
+    fn full_err(&self, provider: &str, cwd: &str) -> String {
+        format!("{} already has {} turns running — try again when one finishes.", self.account_name(&self.account_of(provider, cwd)), self.cfg.max_concurrent_turns.max(1))
+    }
+    fn wait_resume(&mut self, key: &str) { if !self.waiting.iter().any(|w| matches!(w, Waiting::Resume(k) if k == key)) { self.waiting.push_back(Waiting::Resume(key.into())); } }
+    /// Tin đợi slot của ĐÚNG draft client đang đứng (cùng project + provider); draft khác của cùng client không tính.
+    fn waiting_new(&self, client: &str) -> Option<usize> {
+        let cur = self.clients.get(client).filter(|c| c.session.is_none()).and_then(|c| c.draft.as_ref())?;
+        self.waiting.iter().position(|w| matches!(w, Waiting::New { client: c, draft, .. } if c == client && draft.project.id == cur.project.id && draft.provider == cur.provider))
+    }
+    /// Một lượt vừa xong (hoặc vừa bỏ hàng): chạy những lượt đang đợi mà acc của chúng đã có slot, theo thứ tự đến.
+    fn drain_waiting(&mut self) {
+        if self.quitting { return; }
+        let mut i = 0;
+        while i < self.waiting.len() {
+            let room = match &self.waiting[i] {
+                Waiting::Resume(k) => k.split_once('\u{0}').and_then(|(p, sid)| self.store.get(p, sid)).map(|s| self.has_room(&s.provider, &s.cwd)).unwrap_or(true),
+                Waiting::New { draft, .. } => self.has_room(&draft.provider, &draft.project.root_path),
+            };
+            if !room { i += 1; continue; }
+            match self.waiting.remove(i).unwrap() {
+                Waiting::Resume(k) => self.flush_queue(&k),
+                Waiting::New { client, draft, model, effort, item } => self.start_waiting(&client, draft, model, effort, item),
+            }
+        }
+    }
+    fn start_waiting(&mut self, client: &str, d: Draft, model: Option<String>, effort: Option<String>, item: Queued) {
+        let same = |c: &Client| c.session.is_none() && c.draft.as_ref().is_some_and(|x| x.project.id == d.project.id && x.provider == d.provider);
+        match self.start_new(&d, model, effort, item.text.clone(), item.images.clone()) {
+            Ok(s) => {
+                // Tab vẫn đứng ở draft đó ⇒ chuyển nó sang chat vừa chạy, kéo theo tin gõ thêm trong lúc chờ.
+                if self.clients.get(client).is_some_and(same) {
+                    let qk = format!("draft:{client}");
+                    if let Some(q) = self.queues.remove(&qk) { if !q.is_empty() { self.queues.insert(s.key(), q); } }
+                    let c = self.clients.get_mut(client).unwrap(); c.session = Some(s); c.draft = None;
+                    self.send_selected(client, false);
+                }
+            }
+            Err(e) => { if self.clients.contains_key(client) { self.post(client, json!({"type":"error","message":format!("Could not start the waiting message: {e}\n{}", item.text)})); } }
+        }
+    }
     fn queue_key(&self, client: &str) -> String {
         match self.clients.get(client).and_then(|c| c.session.as_ref()) { Some(s) => s.key(), None => format!("draft:{client}") }
     }
     fn post_queue(&self, client: &str) {
-        let q = self.queues.get(&self.queue_key(client)).cloned().unwrap_or_default();
-        self.post(client, json!({"type":"queue","items":q.iter().map(|x| json!({"text":x.text,"images":x.images.len()})).collect::<Vec<_>>()}));
+        let k = self.queue_key(client);
+        let mut q = self.queues.get(&k).cloned().unwrap_or_default();
+        let c = self.clients.get(client);
+        let mut waiting = None;
+        if let Some(Waiting::New { draft, item, .. }) = self.waiting_new(client).map(|i| &self.waiting[i]) {
+            q.insert(0, item.clone()); waiting = Some(self.full_msg(&draft.provider, &draft.project.root_path));
+        } else if self.waiting.iter().any(|w| matches!(w, Waiting::Resume(x) if *x == k)) && let Some(s) = c.and_then(|c| c.session.as_ref()) {
+            waiting = Some(self.full_msg(&s.provider, &s.cwd));
+        }
+        self.post(client, json!({"type":"queue","waiting":waiting,"items":q.iter().map(|x| json!({"text":x.text,"images":x.images.len()})).collect::<Vec<_>>()}));
     }
     fn post_queue_for(&self, key: &str) {
         for (id, c) in &self.clients { if c.session.as_ref().map(|s| s.key()) .as_deref() == Some(key) { self.post_queue(id); } }
@@ -413,7 +488,7 @@ impl Hub {
             if let Some(c) = self.clients.get_mut(&v) { c.session = Some(s.clone()); }
             self.post(&v, json!({"type":"sessionUpdated","session":s}));
         }
-        if s.status != "running" { self.close_perms(&s.provider, &s.native_session_id, "the turn ended"); self.flush_queue(&s.key()); }
+        if s.status != "running" { self.close_perms(&s.provider, &s.native_session_id, "the turn ended"); self.flush_queue(&s.key()); self.drain_waiting(); }
     }
 
     // ---------- lượt ----------
@@ -421,7 +496,10 @@ impl Hub {
         let c = self.clients.get(client).ok_or("client gone")?;
         let d = c.draft.clone().ok_or("Pick a session or a project first.")?;
         let (model, effort) = (c.model.clone(), c.effort.clone());
-        if self.active.len() >= self.cfg.max_concurrent_turns { return Err(format!("Dev Hub is already running {} turns", self.cfg.max_concurrent_turns)); }
+        self.start_new(&d, model, effort, text, images)
+    }
+    fn start_new(&mut self, d: &Draft, model: Option<String>, effort: Option<String>, text: String, images: Vec<String>) -> Result<Session, String> {
+        if !self.has_room(&d.provider, &d.project.root_path) { return Err(self.full_err(&d.provider, &d.project.root_path)); }
         if codex::is_codex(&d.provider) {
             // Codex tự cấp id và chỉ báo giữa stream: giữ chỗ bằng `pending:`, `thread.started` sẽ rekey.
             let id = format!("pending:{}", uuid::Uuid::new_v4());
@@ -451,7 +529,7 @@ impl Hub {
     }
     fn resume_turn(&mut self, session: &Session, text: &str, images: &[String], model: Option<String>, effort: Option<String>) -> Result<Session, String> {
         if self.is_busy(&session.provider, &session.native_session_id) { return Err("That session is already running a turn".into()); }
-        if self.active.len() >= self.cfg.max_concurrent_turns { return Err(format!("Dev Hub is already running {} turns", self.cfg.max_concurrent_turns)); }
+        if !self.has_room(&session.provider, &session.cwd) { return Err(self.full_err(&session.provider, &session.cwd)); }
         let id = session.native_session_id.clone();
         if codex::is_codex(&session.provider) {
             // Lượt đầu chết trước `thread.started`: không có thread nào để resume.
@@ -482,11 +560,13 @@ impl Hub {
     }
     /// Hàng chờ thuộc về SESSION: rớt mạng không làm mất tin đã gõ, và xả kể cả khi không ai đang xem.
     fn flush_queue(&mut self, key: &str) {
+        if self.quitting { return; }
         let Some(q) = self.queues.get_mut(key) else { return };
         if q.is_empty() { return; }
         let Some((provider, sid)) = key.split_once('\u{0}') else { return };
         if self.is_busy(provider, sid) { return; }
         let Some(s) = self.store.get(provider, sid).cloned() else { return };
+        if !self.has_room(provider, &s.cwd) { self.wait_resume(key); self.post_queue_for(key); return; }
         let next = self.queues.get_mut(key).unwrap().remove(0);
         self.post_queue_for(key);
         if let Err(e) = self.resume_turn(&s, &next.text, &next.images, s.model.clone(), s.effort.clone()) {
@@ -498,8 +578,10 @@ impl Hub {
     /// Hàng chờ chỉ ở RAM: restart/crash là mất chữ đã gõ. Ghi ra queues.json khi đổi (gọi mỗi tick, so chuỗi);
     /// bản lần trước chưa báo vẫn được giữ trong file tới khi session đó được mở.
     fn save_queues(&mut self) {
-        let mut all: std::collections::BTreeMap<&str, Vec<&Queued>> = Default::default();
-        for (k, q) in self.stale_queues.iter().chain(self.queues.iter().filter(|(k, _)| !k.starts_with("draft:"))) { if !q.is_empty() { all.entry(k.as_str()).or_default().extend(q.iter()); } }
+        let mut all: std::collections::BTreeMap<String, Vec<&Queued>> = Default::default();
+        for (k, q) in self.stale_queues.iter().chain(self.queues.iter().filter(|(k, _)| !k.starts_with("draft:"))) { if !q.is_empty() { all.entry(k.clone()).or_default().extend(q.iter()); } }
+        // Chat mới đang đợi slot chưa có session: ghi theo project + provider, mở lại draft đó thì báo (new_draft).
+        for w in &self.waiting { if let Waiting::New { draft, item, .. } = w { all.entry(new_key(&draft.project.id, &draft.provider)).or_default().push(item); } }
         let body = serde_json::to_string(&all).unwrap_or_default();
         if body == self.queues_saved { return; }
         let f = self.data.join("devhub").join("queues.json");
@@ -876,6 +958,10 @@ impl Hub {
         if let Some(c) = self.clients.get_mut(client) { *c = Client { tx: c.tx.clone(), session: None, draft: Some(draft), workspace: Some(workspace.clone()), project: Some(project.clone()), model, effort, shown: None, head: None }; }
         self.queues.remove(&format!("draft:{client}"));
         self.post(client, json!({"type":"draftSelected","draft":{"workspace":workspace,"project":project,"provider":provider},"events":[]}));
+        // Như report_stale_queue: tin chat mới đợi slot lúc app tắt — báo lại, không tự gửi.
+        if let Some(q) = self.stale_queues.remove(&new_key(&project.id, &provider)) {
+            for x in q { self.post(client, json!({"type":"error","message":format!("Queued before Dev Hub restarted and never sent:\n{}", x.text)})); }
+        }
         self.post_options(client); self.post_queue(client); self.post_scm(client);
     }
     fn handle(&mut self, client: &str, m: Value) -> Result<(), String> {
@@ -945,7 +1031,15 @@ impl Hub {
                 self.post_options(client);
             }
             "dequeue" => {
-                let i = m["index"].as_u64().unwrap_or(u64::MAX) as usize; let k = self.queue_key(client);
+                let mut i = m["index"].as_u64().unwrap_or(u64::MAX) as usize; let k = self.queue_key(client);
+                if let Some(w) = self.waiting_new(client) {
+                    if i == 0 {
+                        let next = self.queues.get_mut(&k).filter(|q| !q.is_empty()).map(|q| q.remove(0));
+                        match (next, &mut self.waiting[w]) { (Some(n), Waiting::New { item, .. }) => *item = n, _ => { self.waiting.remove(w); } }
+                        self.post_queue(client); return Ok(());
+                    }
+                    i -= 1;
+                }
                 if let Some(q) = self.queues.get_mut(&k) { if i < q.len() { q.remove(i); } }
                 self.post_queue(client);
             }
@@ -1161,6 +1255,8 @@ impl Hub {
         if let Some(s) = c.session.clone() {
             let item = Queued { text, images };
             if s.status == "running" || self.is_busy(&s.provider, &s.native_session_id) { self.queues.entry(qk).or_default().push(item); self.post_queue(client); return Ok(()); }
+            // Acc đã đủ lượt ⇒ vào hàng chờ của session, tự chạy khi có slot (drain_waiting).
+            if !self.has_room(&s.provider, &s.cwd) { self.queues.entry(qk.clone()).or_default().push(item); self.wait_resume(&qk); self.post_queue(client); return Ok(()); }
             // Hàng chờ còn tin cũ (lần resume trước hỏng) ⇒ xếp tin mới vào cuối, chạy đầu hàng.
             let q = self.queues.entry(qk.clone()).or_default();
             let head = if q.is_empty() { item } else { q.push(item); q.remove(0) };
@@ -1170,8 +1266,16 @@ impl Hub {
                 Err(e) => { self.queues.entry(qk).or_default().insert(0, head); self.post_queue(client); Err(e) }
             }
         } else {
-            if c.draft.is_none() { return Err("Pick a session or a project first.".into()); }
+            let Some(d) = c.draft.clone() else { return Err("Pick a session or a project first.".into()) };
             let item = Queued { text, images };
+            // Draft đã có tin đợi slot ⇒ tin gõ thêm xếp sau nó; chưa có mà acc đầy ⇒ tin này thành tin đợi.
+            if self.waiting_new(client).is_some() { self.queues.entry(qk).or_default().push(item); self.post_queue(client); return Ok(()); }
+            if !self.has_room(&d.provider, &d.project.root_path) {
+                let q = self.queues.entry(qk).or_default();
+                let head = if q.is_empty() { item } else { q.push(item); q.remove(0) };
+                self.waiting.push_back(Waiting::New { client: client.into(), draft: d, model, effort, item: head });
+                self.post_queue(client); return Ok(());
+            }
             let q = self.queues.entry(qk.clone()).or_default();
             let head = if q.is_empty() { item } else { q.push(item); q.remove(0) };
             match self.start_turn(client, head.text.clone(), head.images.clone()) {
@@ -1259,7 +1363,7 @@ impl Hub {
     fn tick(&mut self) {
         self.ticks += 1;
         self.store.flush();
-        self.save_queues();
+        if !self.quitting { self.save_queues(); }
         if self.ticks % 5 == 0 { self.poll_git(); }
         // Ảnh dán vào chat: dọn file quá 30 ngày (6 giờ/lần) — không thì thư mục chỉ có lớn lên.
         if self.ticks % 21600 == 30 { let dir = attachment_dir(&self.data); tokio::task::spawn_blocking(move || prune_attachments(&dir, ATTACHMENT_TTL_SECS)); }

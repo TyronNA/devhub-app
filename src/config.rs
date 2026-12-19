@@ -73,6 +73,7 @@ pub struct Config {
     /// Khác port của extension (39642) để hai bản chạy song song trong lúc chuyển.
     pub port: u16,
     pub lan: bool,
+    /// Trần lượt chạy song song cho MỖI acc (claude chính/phụ, codex, codex-biz); quá trần thì lượt xếp hàng chờ.
     pub max_concurrent_turns: usize,
     pub max_history_files: usize,
     /// Mở app chưa chọn gì ⇒ vào thẳng draft của project này (id, tên, hoặc đường dẫn).

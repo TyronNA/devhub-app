@@ -750,7 +750,7 @@ window.addEventListener('message',ev=>{const x=ev.data;
   else if(x.type==='permissionClosed'){closePermission(x.requestId,x.note)}
   else if(x.type==='attachmentError'){attachmentError(x.requestId,x.message)}
   else if(x.type==='attachment'){addAttachment(x.path,x.requestId)}
-  else if(x.type==='queue'){queued=Array.isArray(x.items)?x.items:[];renderQueue();return}
+  else if(x.type==='queue'){queued=Array.isArray(x.items)?x.items:[];queueWait=typeof x.waiting==='string'?x.waiting:'';renderQueue();return}
   else if(x.type==='empty'){state={session:null,draft:null,events:[],workspace:null,project:null,model:state.model,effort:state.effort,scm:null};renderAll()}
   else if(x.type==='scm'){state.scm=x.status||null;renderScm()}
   else if(x.type==='error'){showError(x.message)}});
@@ -817,9 +817,11 @@ function closePermission(requestId,note){const m=$('messages');
     if(c.classList.contains('answered'))return;
     c.classList.add('answered');c.appendChild(el('div','meta',note||'no longer waiting'));return}}
 const pending=[];
-let queued=[];
+let queued=[],queueWait='';
 /** Chỉ vẽ lại từ danh sách host gửi — webview không tự thêm/bớt phần tử nào. */
 function renderQueue(){const box=$('queue');if(!box)return;box.textContent='';
+  // Acc đã chạy đủ lượt: tin đầu hàng đợi slot, server tự chạy khi có lượt xong.
+  if(queueWait&&queued.length)box.appendChild(el('div','qwait','\u23F8 '+queueWait));
   queued.forEach((q,i)=>{const row=el('div','qitem');
     const text=q&&typeof q==='object'?String(q.text||''):String(q||'');
     const n=q&&typeof q==='object'?(q.images||0):0;

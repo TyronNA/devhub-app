@@ -174,10 +174,12 @@ src/agents.rs    long-running bots: make status/start/stop/logs + threads from t
 src/vpn.rs       VPN up/down with an OTP spliced into the configured command
 src/imgsize.rs   image width/height from the file header, so the web can reserve space before a lazy load
 src/sql.rs       read-only SQL pane: config `sql.command` = argv printing TSV (`{env}`/`{sql}` spliced, no shell); hidden when unset
+src/term.rs      terminal panel: login shell on a PTY, WebSocket /api/term/ws, scrollback kept across page reloads
 src/totp.rs      2FA codes (RFC 6238); secrets in devhub/totp.json, 0600, never sent to a client
 src/cli.rs       claude/codex version drift vs the npm registry (the app's only Internet call)
 web/             chat.js / chat.css forked from the extension (desktop keys, memory fixes); bridge.js fakes the
-                 VS Code API over SSE/POST + app-only drawer actions; mobile.css / desktop.css per form factor
+                 VS Code API over SSE/POST + app-only drawer actions; mobile.css / desktop.css per form factor;
+                 vendor/xterm = xterm.js 6.0.0 (one patched line, see server.rs), loaded only when the terminal opens
 tests/e2e/       real binary + fake CLI over HTTP: `node tests/e2e/run.js target/debug/devhub`
 scripts/         bundle-macos.sh, launch-agent.sh, make-icon.py; soak*.js = host and page soak over a copy of
                  real data: RSS, heap, DOM, broken images; demo.js + demo-claude.js = sample data + scripted fake CLI
@@ -188,13 +190,15 @@ docs/cards/      build.js renders the README cards (light + dark PNG) into docs/
 
 In daily use on macOS; the VS Code extension it replaces is retired on this machine.
 
-- **Chats:** Claude and Codex (both accounts), queueing, permissions, images, compaction. Queued
+- **Chats:** Claude and Codex (both accounts), queueing, permissions, images, compaction. `maxConcurrentTurns`
+  caps running turns per account (main/alt Claude, codex, codex-biz); past it a turn waits and starts itself. Queued
   prompts are written to `devhub/queues.json`; after a restart or crash they come back as a warning
   in their chat when it is opened — shown, never re-sent.
 - **Desktop window:** a pinned workspace → project → chat tree (☰ / ⌘B), a tab strip, Enter sends,
   ⇧Enter is a newline, ⌘⇧] / ⌘⇧[ jump between running chats.
 - **Tools:** ports, agents, git chip, VPN, 2FA codes, notifications, CLI update check.
-  `>_` runs a pasted command (one-shot, no PTY/stdin, 5 min cap) in the open project's root with the login shell.
+  Desktop: ⌃` / `>_` opens a terminal panel under the chat (shells live on when it is hidden). Phone: `>_` runs a
+  pasted command (one-shot, no PTY/stdin, 5 min cap) in the open project's root with the login shell.
 - **Phone:** the same page with a swipe drawer and a flat list, used daily as a Home Screen PWA on
   the owner's iPhone. Only the PWA composer gap (24px) was tuned on the device; the rest of the
   layout was checked in an emulated iPhone viewport.

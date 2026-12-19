@@ -28,9 +28,16 @@ const DESKTOP_CSS: &str = include_str!("../web/desktop.css");
 const BODY: &str = include_str!("../web/body.html");
 const KEYPAD_PIN: &str = include_str!("../web/keypad-pin.html");
 const KEYPAD_TEXT: &str = include_str!("../web/keypad-text.html");
+// xterm.js 6.0.0 + addon-fit 0.11.0 (MIT, web/vendor/xterm/LICENSE): chỉ nạp khi mở panel terminal lần đầu. Bản vá DUY NHẤT
+// (nâng phiên bản thì vá lại): `_addStyle` của DOM renderer đổi `setAttribute("style",…)` → `style.cssText+=` — thuộc tính
+// style bị CSP chặn (mất màu truecolor), CSSOM thì không. Thẻ <style> của xterm đi qua nonce (bridge.js termLoad).
+const XTERM_JS: &str = include_str!("../web/vendor/xterm/xterm.js");
+const XTERM_FIT_JS: &str = include_str!("../web/vendor/xterm/addon-fit.js");
+const XTERM_CSS: &str = include_str!("../web/vendor/xterm/xterm.css");
 const COOKIE: &str = "devhub_mobile";
-/// Mọi thứ trang nạp đều same-origin ⇒ `'self'` là đủ, không `'unsafe-inline'`.
-const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+/// Mọi thứ trang nạp đều same-origin ⇒ `'self'` là đủ, không `'unsafe-inline'`. Nonce style mỗi lần tải: chỉ cho thẻ <style>
+/// mà xterm.js tự chèn (theme, cỡ ô).
+const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'nonce-{n}'; img-src 'self' data:; media-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const MAX_BODY: usize = 16 * 1024 * 1024;
 
 pub fn build_id() -> &'static str {
@@ -116,6 +123,9 @@ pub fn router(st: Arc<AppState>) -> Router {
         .route("/api/agents/threads", get(agent_threads))
         .route("/api/choices", get(choices))
         .route("/api/msg", post(msg))
+        .route("/api/term", get(term_list).post(term_new))
+        .route("/api/term/kill", post(term_kill))
+        .route("/api/term/ws", get(term_ws))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(axum::middleware::from_fn(guard))
         .with_state(st)
@@ -135,8 +145,9 @@ async fn index(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
         let csp = format!("default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
         return ([(header::CONTENT_TYPE, "text/html; charset=utf-8".to_string()), (header::CACHE_CONTROL, "no-store".into()), (header::CONTENT_SECURITY_POLICY, csp), (header::REFERRER_POLICY, "no-referrer".into())], html).into_response();
     }
+    let nonce = base64::engine::general_purpose::STANDARD.encode(rand::random::<[u8; 16]>());
     let html = format!(concat!(
-        "<!doctype html><html><head><meta charset=\"UTF-8\"><title>Dev Hub</title><meta name=\"devhub-build\" content=\"{b}\">",
+        "<!doctype html><html><head><meta charset=\"UTF-8\"><title>Dev Hub</title><meta name=\"devhub-build\" content=\"{b}\"><meta name=\"devhub-nonce\" content=\"{n}\">",
         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content\">",
         "<meta name=\"referrer\" content=\"no-referrer\"><meta name=\"apple-mobile-web-app-capable\" content=\"yes\">",
         "<meta name=\"apple-mobile-web-app-status-bar-style\" content=\"default\">",
@@ -145,8 +156,8 @@ async fn index(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
         "<link rel=\"stylesheet\" href=\"/assets/chat.css?v={b}\"><link rel=\"stylesheet\" href=\"/assets/mobile.css?v={b}\"><link rel=\"stylesheet\" href=\"/assets/desktop.css?v={b}\">",
         "</head><body><div class=\"ios-top-edge\" aria-hidden=\"true\"></div>{body}<div id=\"sheet\" hidden></div>",
         // bridge PHẢI chạy trước: chat.js gọi acquireVsCodeApi() ngay dòng 1.
-        "<script src=\"/assets/bridge.js?v={b}\"></script><script src=\"/assets/chat.js?v={b}\"></script></body></html>"), b = build_id(), body = BODY);
-    ([(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-store"), (header::CONTENT_SECURITY_POLICY, CSP), (header::X_CONTENT_TYPE_OPTIONS, "nosniff"), (header::REFERRER_POLICY, "no-referrer")], html).into_response()
+        "<script src=\"/assets/bridge.js?v={b}\"></script><script src=\"/assets/chat.js?v={b}\"></script></body></html>"), b = build_id(), body = BODY, n = nonce);
+    ([(header::CONTENT_TYPE, "text/html; charset=utf-8".to_string()), (header::CACHE_CONTROL, "no-store".into()), (header::CONTENT_SECURITY_POLICY, CSP.replace("{n}", &nonce)), (header::X_CONTENT_TYPE_OPTIONS, "nosniff".into()), (header::REFERRER_POLICY, "no-referrer".into())], html).into_response()
 }
 
 /// 4 số = 10.000 tổ hợp và cửa này mở ra một shell: lockout tăng gấp đôi sau 5 lần sai.
@@ -186,6 +197,8 @@ async fn assets(State(st): State<Arc<AppState>>, h: HeaderMap, axum::extract::Pa
     let c = q.get("v").is_some_and(|v| v == build_id());
     match name.as_str() {
         "chat.js" => asset(CHAT_JS, "application/javascript; charset=utf-8", c), "bridge.js" => asset(BRIDGE_JS, "application/javascript; charset=utf-8", c),
+        "xterm.js" => asset(XTERM_JS, "application/javascript; charset=utf-8", c), "xterm-fit.js" => asset(XTERM_FIT_JS, "application/javascript; charset=utf-8", c),
+        "xterm.css" => asset(XTERM_CSS, "text/css; charset=utf-8", c),
         "chat.css" => asset(CHAT_CSS, "text/css; charset=utf-8", c), "mobile.css" => asset(MOBILE_CSS, "text/css; charset=utf-8", c), "desktop.css" => asset(DESKTOP_CSS, "text/css; charset=utf-8", c),
         _ => text(StatusCode::NOT_FOUND, "no such asset"),
     }
@@ -325,6 +338,62 @@ async fn msg(State(st): State<Arc<AppState>>, h: HeaderMap, Query(q): Query<Hash
         // 409 = server đã quên client này (restart): bridge nối lại rồi gửi lại.
         _ => text(StatusCode::CONFLICT, "stale client — reload"),
     }
+}
+
+// ---------- terminal (panel dưới của desktop, xem term.rs) ----------
+fn term_json(t: &crate::term::Term) -> Value { json!({"id":t.id,"cwd":t.cwd}) }
+async fn term_list(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
+    if !st.authed(&h) { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad or missing token."); }
+    Json(Value::Array(crate::term::list().iter().map(|t| term_json(t)).collect())).into_response()
+}
+async fn term_new(State(st): State<Arc<AppState>>, h: HeaderMap, body: axum::body::Bytes) -> Response {
+    if !st.authed(&h) { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad or missing token."); }
+    let b: Value = serde_json::from_slice(&body).unwrap_or(json!({}));
+    let cwd = crate::config::expand_home(b["cwd"].as_str().unwrap_or("~")).to_string_lossy().into_owned();
+    let (cols, rows) = (b["cols"].as_u64().unwrap_or(80) as u16, b["rows"].as_u64().unwrap_or(24) as u16);
+    match crate::term::spawn(&cwd, cols, rows) {
+        Ok(t) => Json(term_json(&t)).into_response(),
+        Err(e) => text(StatusCode::INTERNAL_SERVER_ERROR, &format!("Dev Hub: không mở được shell: {e}")),
+    }
+}
+async fn term_kill(State(st): State<Arc<AppState>>, h: HeaderMap, body: axum::body::Bytes) -> Response {
+    if !st.authed(&h) { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad or missing token."); }
+    let id = serde_json::from_slice::<Value>(&body).ok().and_then(|b| b["id"].as_u64()).unwrap_or(0) as u32;
+    if let Some(t) = crate::term::get(id) { t.kill(); }
+    StatusCode::NO_CONTENT.into_response()
+}
+/// Binary lên = phím gõ, Text lên = JSON điều khiển (`{"resize":[cols,rows]}`); xuống chỉ Binary (scrollback trước, rồi output).
+/// Đóng socket không đụng tới shell. Tụt hậu quá kênh phát ⇒ đóng để trang gắn lại lấy scrollback, khỏi vẽ thiếu.
+async fn term_ws(State(st): State<Arc<AppState>>, h: HeaderMap, Query(q): Query<HashMap<String, String>>, ws: axum::extract::ws::WebSocketUpgrade) -> Response {
+    use axum::extract::ws::Message;
+    use futures_util::{SinkExt, StreamExt};
+    if !st.authed(&h) { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad or missing token."); }
+    let Some(t) = q.get("id").and_then(|i| i.parse().ok()).and_then(crate::term::get) else { return text(StatusCode::GONE, "Dev Hub: terminal is gone.") };
+    ws.on_upgrade(move |sock| async move {
+        let (mut tx, mut rx) = sock.split();
+        let (back, mut out) = t.attach();
+        if !back.is_empty() && tx.send(Message::Binary(back.into())).await.is_err() { return; }
+        let tin = t.clone();
+        let mut up = tokio::spawn(async move {
+            while let Some(Ok(m)) = rx.next().await {
+                match m {
+                    Message::Binary(b) => tin.write(b.to_vec()),
+                    Message::Text(s) => if let Some(r) = serde_json::from_str::<Value>(s.as_str()).ok().and_then(|v| v["resize"].as_array().cloned()) {
+                        tin.resize(r.first().and_then(|x| x.as_u64()).unwrap_or(80) as u16, r.get(1).and_then(|x| x.as_u64()).unwrap_or(24) as u16);
+                    },
+                    Message::Close(_) => break,
+                    _ => {}
+                }
+            }
+        });
+        loop {
+            tokio::select! {
+                m = out.recv() => match m { Ok(b) => if tx.send(Message::Binary(b)).await.is_err() { break }, Err(_) => break },
+                _ = &mut up => break,
+            }
+        }
+        up.abort(); let _ = tx.close().await;
+    })
 }
 
 const MEDIA: [(&str, &str); 9] = [(".png", "image/png"), (".jpg", "image/jpeg"), (".jpeg", "image/jpeg"), (".gif", "image/gif"), (".webp", "image/webp"), (".mp4", "video/mp4"), (".m4v", "video/mp4"), (".mov", "video/quicktime"), (".webm", "video/webm")];

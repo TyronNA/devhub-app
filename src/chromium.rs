@@ -139,7 +139,8 @@ wrap_life_span_handler! {
             _s: Option<&mut BrowserSettings>, _e: Option<&mut Option<DictionaryValue>>, _j: Option<&mut i32>) -> i32 {
             let u = url.map(|u| u.to_string()).unwrap_or_default();
             if let Some(m) = u.strip_prefix("devhub-ipc:") {
-                let ev = match m { "quit-now" => Ui::QuitNow, "drag" => Ui::Drag, "zoom" => Ui::Zoom, _ => return 1 };
+                let ev = match m { "quit-now" => Ui::QuitNow, "drag" => Ui::Drag, "zoom" => Ui::Zoom,
+                    _ => match m.strip_prefix("menu:") { Some(b) => Ui::Menu(b.to_string()), None => return 1 } };
                 let _ = self.proxy.send_event(ev);
             } else { crate::window::open_external(&self.origin, &u); }
             1

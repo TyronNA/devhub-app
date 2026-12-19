@@ -19,8 +19,9 @@ pub fn open_external(origin: &str, url: &str) {
     let mut c = std::process::Command::new(opener); c.arg(target); let _ = crate::agents::spawn_reaped(c);
 }
 
-/// `Pump(ms)`: CEF xin chạy do_message_loop_work sau ms (≤0 = ngay).
-pub enum Ui { Open(String), Show, Quit, QuitNow, Drag, Zoom, DevTools, Pump(i64) }
+/// `Pump(ms)`: CEF xin chạy do_message_loop_work sau ms (≤0 = ngay). `Menu(b64)`: menu chuột phải native của trang
+/// (bridge.js `nativeMenu`), `MenuPick(i)`: mục thứ i được chọn.
+pub enum Ui { Open(String), Show, Quit, QuitNow, Drag, Zoom, DevTools, Pump(i64), Menu(String), MenuPick(usize) }
 
 /// Hàm gọi từ thread khác để đưa cửa sổ lên (bản thứ hai của app mở ra thì gọi cái này rồi thoát).
 pub type Shower = Box<dyn Fn() + Send + Sync>;
@@ -41,7 +42,8 @@ pub fn run(url: String, origin: String, on_focus: impl Fn(bool) + 'static, runni
         // Không dùng P::quit: `terminate:` thoát thẳng, không hỏi dù còn chat đang chạy.
         let quit = muda::MenuItem::with_id("quit", "Quit Dev Hub", true, Some(Accelerator::new(Modifiers::META, Code::KeyQ)));
         let p = event_loop.create_proxy();
-        muda::MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: muda::MenuEvent| { let _ = p.send_event(if e.id == "quit" { Ui::Quit } else if e.id == "devtools" { Ui::DevTools } else { return }); })));
+        muda::MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: muda::MenuEvent| { let _ = p.send_event(if e.id == "quit" { Ui::Quit } else if e.id == "devtools" { Ui::DevTools }
+            else if let Some(i) = e.id.0.strip_prefix("ctx:").and_then(|i| i.parse().ok()) { Ui::MenuPick(i) } else { return }); })));
         let dev = muda::MenuItem::with_id("devtools", "Developer Tools", true, Some(Accelerator::new(Modifiers::META | Modifiers::ALT, Code::KeyI)));
         let app = Submenu::with_items("Dev Hub", true, &[&P::hide(None), &P::separator(), &quit]).ok();
         let edit = Submenu::with_items("Edit", true, &[&P::undo(None), &P::redo(None), &P::separator(), &P::cut(None), &P::copy(None), &P::paste(None), &P::select_all(None)]).ok();
@@ -114,6 +116,19 @@ pub fn run(url: String, origin: String, on_focus: impl Fn(bool) + 'static, runni
             Event::UserEvent(Ui::DevTools) => slot.devtools(),
             Event::UserEvent(Ui::Drag) => { let _ = window.drag_window(); }
             Event::UserEvent(Ui::Zoom) => window.set_maximized(!window.is_maximized()),
+            // NSMenu tại con trỏ; popUp chặn tới khi đóng, chọn mục thì MenuEvent "ctx:i" về lại loop thành MenuPick.
+            #[cfg(target_os = "macos")]
+            Event::UserEvent(Ui::Menu(b)) => {
+                use muda::ContextMenu; use tao::platform::macos::WindowExtMacOS;
+                let items: Vec<Option<String>> = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(b.trim_end_matches('='))
+                    .ok().and_then(|j| serde_json::from_slice(&j).ok()).unwrap_or_default();
+                let m = muda::Menu::new();
+                for (i, it) in items.iter().enumerate() {
+                    let _ = match it { Some(l) => m.append(&muda::MenuItem::with_id(format!("ctx:{i}"), l, true, None)), None => m.append(&muda::PredefinedMenuItem::separator()) };
+                }
+                if !items.is_empty() { unsafe { m.show_context_menu_for_nsview(window.ns_view() as _, None); } }
+            }
+            Event::UserEvent(Ui::MenuPick(i)) => slot.eval(&format!("window.devhubMenu&&window.devhubMenu({i})")),
             // Fullscreen: nút đèn ẩn ⇒ trang bỏ lề 94px chừa cho chúng (desktop.css, html.fs). NSWindowStyleMaskFullScreen = 1<<14.
             #[cfg(target_os = "macos")]
             Event::WindowEvent { event: WindowEvent::Resized(_), .. } => {

@@ -102,13 +102,14 @@
         rememberSession(x.session);
       }
       if(x.type==='draftSelected')rememberDraft(x.draft);
+      var xp=x.type==='draftSelected'?x.draft&&x.draft.project:x.type==='sessionSelected'?x.project:null; if(xp&&xp.rootPath)termRoot=xp.rootPath;
       if((x.type==='sessionSelected'||x.type==='sessionUpdated')&&x.session){var pk=curSid;curSid=x.session.provider+'|'+x.session.nativeSessionId;
         // Codex rekey `pending:` → id thật chỉ báo bằng sessionUpdated: đổi khoá tab theo, không thì tab cũ kẹt ⏳ còn bấm cây lại đẻ tab trùng.
         if(x.type==='sessionUpdated'&&pk&&pk!==curSid&&pk.indexOf(x.session.provider+'|pending:')===0)tabRekey(pk,curSid);}
       if(x.type==='draftSelected')curSid=null;
       if(x.type==='sessionSelected'||x.type==='draftSelected'||x.type==='sessionUpdated')markCurrent();
       if((x.type==='sessionSelected'||x.type==='sessionUpdated')&&x.session)tabUpsert(x.session,x.type==='sessionSelected');
-      if(x.type==='draftSelected')renderTabs();
+      if(x.type==='draftSelected'){var dr=x.draft||{};tabDraft={provider:dr.provider||'claude',repo:dr.project&&(dr.project.name||dr.project.rootPath)};renderTabs();}
       if(x.type==='scm')lastScm=x.status||null;
       if(x.type==='accountSwitched'){pickAccount('\u2713 '+(x.message||''));return;}
       // Message riêng của app (không có ở extension): chat.js không biết, bridge nuốt.
@@ -293,7 +294,7 @@
     tools.appendChild(headBtn('\uD83D\uDCC1','Projects',function(){settle(false);manageProjects();}));
     tools.appendChild(headBtn('\uD83D\uDD0C','Ports',function(){settle(false);pickPorts();}));
     tools.appendChild(headBtn('\uD83E\uDD16','Agents',function(){settle(false);pickAgents();}));
-    tools.appendChild(headBtn('>_','Run a command',function(){settle(false);pickTerminal();}));
+    tools.appendChild(headBtn('>_',isDesk()?'Terminal (\u2303`)':'Run a command',function(){settle(false);if(isDesk())termToggle();else pickTerminal();}));
     if(sqlOn())tools.appendChild(headBtn('\uD83D\uDDC4','SQL',function(){settle(false);openSql();}));
     var more=headBtn('\u2699','VPN, 2FA, updates',function(){settle(false);pickMore();});more.id='more-btn';tools.appendChild(more);markMore();
     tools.appendChild(headBtn('+','New chat',function(){settle(false);POST({type:'newTab'});}));
@@ -390,6 +391,24 @@
     if(d){docked=true;showDrawer();dcls(true,false);dOpen=true;fillDrawer();}
     else{docked=false;settle(false);}
   }
+  /** Kéo mép phải cột trái để đổi bề rộng (nhớ qua localStorage); bấm đúp = về 300px. Chừa ≥420px cho chat. */
+  (function(){
+    var root=document.documentElement,K='devhub.dockW';
+    function setW(w,save){w=Math.round(Math.max(200,Math.min(w,640,window.innerWidth-420)));root.style.setProperty('--dock-w',w+'px');
+      if(save)try{localStorage.setItem(K,String(w));}catch(e){}}
+    function restore(){try{var w0=+localStorage.getItem(K);if(w0)setW(w0,false);}catch(e){}}
+    // Thu nhỏ cửa sổ thì co cột theo trần mới (vẫn nhớ bề rộng đã chọn cho lúc cửa sổ rộng lại).
+    restore(); window.addEventListener('resize',restore);
+    var g=document.createElement('div');g.id='dock-grip';g.title='Drag to resize \u00B7 double-click to reset';document.body.appendChild(g);
+    g.ondblclick=function(){root.style.removeProperty('--dock-w');try{localStorage.removeItem(K);}catch(e){}};
+    g.onmousedown=function(e){
+      if(e.button!==0)return; e.preventDefault(); g.classList.add('on'); document.body.classList.add('dock-resizing');
+      function mv(ev){setW(ev.clientX,false);}
+      function up(ev){document.removeEventListener('mousemove',mv,true);document.removeEventListener('mouseup',up,true);
+        g.classList.remove('on');document.body.classList.remove('dock-resizing');setW(ev.clientX,true);}
+      document.addEventListener('mousemove',mv,true);document.addEventListener('mouseup',up,true);
+    };
+  })();
   function toggleDock(){
     if(!(isDesk()&&window.innerWidth>=DOCK_MIN)){if(dOpen)settle(false);else pickHistory();return;}
     try{localStorage.setItem('devhub.dock',wantDock()?'0':'1');}catch(e){}
@@ -429,6 +448,8 @@
    * host vẫn một client một session, bấm tab = openSession. Đóng tab không dừng chat đang chạy.
    */
   var TABS_MAX=12,tabs=(function(){try{return JSON.parse(localStorage.getItem('devhub.tabs')||'[]')||[];}catch(e){return [];}})(),tabBar=null;
+  // Chat mới chưa gửi (draft, curSid=null): một tab tạm ở cuối, không lưu — gửi tin đầu thì tab thật của session thay chỗ.
+  var tabDraft=null;
   function tabSave(){try{localStorage.setItem('devhub.tabs',JSON.stringify(tabs));}catch(e){}}
   function tabUpsert(se,add){
     var k=se.provider+'|'+se.nativeSessionId,t=null;
@@ -456,6 +477,73 @@
     if(k===curSid){var n=tabs[i]||tabs[i-1]; if(n)openPicked({value:n.k}); else POST({type:'newTab'});}
     renderTabs();
   }
+  // Đóng loạt (menu chuột phải): giữ tab theo `keep(i)`; tab đang xem bị đóng thì nhảy sang tab còn lại gần nhất.
+  function tabCloseMany(keep){
+    var ci=-1,kept=[]; for(var i=0;i<tabs.length;i++){if(tabs[i].k===curSid)ci=i; if(keep(i))kept.push(tabs[i]);}
+    if(kept.length===tabs.length)return;
+    var curGone=ci>=0&&!keep(ci),n=null;
+    if(curGone){for(var d=1;d<tabs.length&&!n;d++){if(ci+d<tabs.length&&keep(ci+d))n=tabs[ci+d]; else if(ci-d>=0&&keep(ci-d))n=tabs[ci-d];}}
+    tabs=kept; tabSave();
+    if(curGone){if(n)openPicked({value:n.k}); else POST({type:'newTab'});}
+    renderTabs();
+  }
+  /**
+   * Menu chuột phải native (NSMenu tại con trỏ) trong cửa sổ app; trả false ở trình duyệt/điện thoại để bên gọi
+   * dùng sheet. Nhãn đi base64url (UTF-8) vì URL của window.open bị Chromium chuẩn hoá. Đóng menu không chọn
+   * thì không có callback — menu sau ghi đè cái treo.
+   */
+  var menuCb=null;
+  function nativeMenu(items,onPick){
+    if(!isDesk()||!window.ipc||!/DevHubDesk/.test(navigator.userAgent))return false;
+    menuCb={items:items,f:onPick};
+    var j=JSON.stringify(items.map(function(x){return x.sep?null:x.label;}));
+    window.ipc.postMessage('menu:'+btoa(unescape(encodeURIComponent(j))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,''));
+    return true;
+  }
+  window.devhubMenu=function(i){var c=menuCb;menuCb=null;if(c&&c.items[i]&&!c.items[i].sep)c.f(c.items[i]);};
+  function tabMenu(t){
+    var i=-1; for(var j=0;j<tabs.length;j++)if(tabs[j].k===t.k)i=j; if(i<0)return;
+    var items=[{label:'Close',value:'c'},{sep:1}];
+    if(tabs.length>1)items.push({label:'Close Others',value:'o'});
+    if(i<tabs.length-1)items.push({label:'Close to the Right',value:'r'});
+    if(i>0)items.push({label:'Close to the Left',value:'l'});
+    items.push({label:'Close All',value:'a'});
+    var pick=function(it){
+      var v=it.value; if(v==='c')return tabClose(t.k);
+      // Tìm lại vị trí lúc bấm: danh sách có thể đã đổi trong lúc sheet mở.
+      var p=-1; for(var q=0;q<tabs.length;q++)if(tabs[q].k===t.k)p=q; if(p<0&&v!=='a')return;
+      tabCloseMany(v==='o'?function(q){return q===p;}:v==='r'?function(q){return q<=p;}:v==='l'?function(q){return q>=p;}:function(){return false;});
+    };
+    if(!nativeMenu(items,pick))openSheet(tabShort(t.title),items.filter(function(x){return !x.sep;}),pick);
+  }
+  /**
+   * Kéo đổi thứ tự bằng mouse event, không dùng HTML5 DnD: chat.js bắt dragover/drop toàn trang để đính kèm file.
+   * Kéo quá 4px mới tính là kéo, và nuốt cú click ngay sau đó để không mở tab vừa thả.
+   */
+  var tabDrag=null;
+  function tabDragStart(ev,b){
+    if(ev.button!==0||ev.target.closest('.tab-x'))return;
+    tabDrag={b:b,x:ev.clientX,on:false};
+    function mv(e){
+      var d=tabDrag; if(!d)return;
+      if(!d.on){if(Math.abs(e.clientX-d.x)<4)return; d.on=true; b.classList.add('drag'); tabBar.classList.add('dragging');}
+      var sib=tabBar.children,ref=null;
+      for(var i=0;i<sib.length;i++){var c=sib[i]; if(c===b)continue; var r=c.getBoundingClientRect(); if(e.clientX<r.left+r.width/2){ref=c;break;}}
+      if(ref!==b.nextSibling&&!(ref===null&&b===tabBar.lastChild))tabBar.insertBefore(b,ref);
+      var tr=tabBar.getBoundingClientRect(); if(e.clientX<tr.left+20)tabBar.scrollLeft-=12; else if(e.clientX>tr.right-20)tabBar.scrollLeft+=12;
+    }
+    function up(){
+      document.removeEventListener('mousemove',mv,true); document.removeEventListener('mouseup',up,true);
+      var d=tabDrag; tabDrag=null; if(!d||!d.on)return;
+      b.classList.remove('drag'); tabBar.classList.remove('dragging');
+      var by={},order=[]; tabs.forEach(function(t){by[t.k]=t;});
+      for(var i=0;i<tabBar.children.length;i++){var t=by[tabBar.children[i].getAttribute('data-k')]; if(t)order.push(t);}
+      if(order.length===tabs.length){tabs=order; tabSave();}
+      var sw=function(e){e.stopPropagation();e.preventDefault();}; document.addEventListener('click',sw,true); setTimeout(function(){document.removeEventListener('click',sw,true);},0);
+      renderTabs();
+    }
+    document.addEventListener('mousemove',mv,true); document.addEventListener('mouseup',up,true);
+  }
   // Tên repo ngắn cho tab: ≤10 ký tự giữ nguyên; dài và ≥3 khúc ⇒ chữ đầu (entro-auto-workflow → EAW); còn lại lấy khúc đầu.
   function tabRepo(r){
     if(!r)return ''; r=String(r).replace(/\/+$/,''); r=r.slice(r.lastIndexOf('/')+1).replace(/\.(com|io|org|net|app|dev)$/i,'');
@@ -465,7 +553,7 @@
   }
   function tabShort(s){var w=String(s||'').trim().split(/\s+/);return w.length>5?w.slice(0,5).join(' '):w.join(' ');}
   function renderTabs(){
-    if(!isDesk())return;
+    if(!isDesk()||tabDrag&&tabDrag.on)return;
     if(!tabBar){tabBar=document.createElement('div');tabBar.id='tabs';var h=document.querySelector('header');if(!h)return;h.parentNode.insertBefore(tabBar,h);}
     tabBar.textContent='';
     tabs.forEach(function(t){
@@ -477,8 +565,21 @@
       x.onclick=function(ev){ev.stopPropagation();tabClose(t.k);}; b.appendChild(x);
       b.onclick=function(){if(t.k!==curSid)openPicked({value:t.k});};
       b.onauxclick=function(ev){if(ev.button===1){ev.preventDefault();tabClose(t.k);}};
+      b.oncontextmenu=function(ev){ev.preventDefault();tabMenu(t);};
+      b.onmousedown=function(ev){tabDragStart(ev,b);}; b.setAttribute('data-k',t.k);
       tabBar.appendChild(b);
     });
+    if(curSid===null&&tabDraft){
+      var d=document.createElement('div'); d.className='tab on draft'; d.title='New chat \u00B7 not sent yet';
+      var di=document.createElement('span'); di.className='tab-ic'; di.appendChild(provIcon(tabDraft.provider)); d.appendChild(di);
+      var dp=tabRepo(tabDraft.repo); if(dp){var drp=document.createElement('span'); drp.className='tab-repo'; drp.textContent=dp; d.appendChild(drp);}
+      var dl=document.createElement('span'); dl.className='tab-label'; dl.textContent='New chat'; d.appendChild(dl);
+      // Đóng nháp = quay về tab cuối; không còn tab nào thì nháp là màn duy nhất, không có × .
+      if(tabs.length){var dx=document.createElement('button'); dx.className='tab-x'; dx.textContent='\u00D7'; dx.title='Discard new chat';
+        dx.onclick=function(ev){ev.stopPropagation();openPicked({value:tabs[tabs.length-1].k});}; d.appendChild(dx);}
+      d.oncontextmenu=function(ev){ev.preventDefault();};
+      tabBar.appendChild(d);
+    }
     var on=tabBar.querySelector('.tab.on'); if(on&&on.scrollIntoView)try{on.scrollIntoView({block:'nearest',inline:'nearest'});}catch(e){}
   }
   // ---------- cây (cột trái desktop) ----------
@@ -575,7 +676,7 @@
       if(tIs('agents')&&tAgents)tAgents.forEach(function(a){
         list.appendChild(tRow(1,{leaf:true,icon:a.running?'\u25CF':'\u25CB',color:a.running?'#4ec9b0':'',label:a.name,badge:a.detail||'',onClick:function(){agentMenu(a);},onMenu:function(){agentMenu(a);}}));
       });
-      list.appendChild(tRow(0,{icon:'>_',label:'Run a command\u2026',cls:'tree-act',onClick:function(){pickTerminal();}}));
+      list.appendChild(tRow(0,{icon:'>_',label:'Terminal',cls:'tree-act',title:'Toggle the terminal panel (\u2303`)',onClick:function(){termToggle();}}));
       if(sqlOn())list.appendChild(tRow(0,{icon:'\uD83D\uDDC4',label:'SQL\u2026',cls:'tree-act',onClick:function(){openSql();}}));
       list.appendChild(tRow(0,{icon:cliDrifts.length?'\u2699\u2191':'\u2699',label:'VPN, 2FA, updates\u2026',cls:'tree-act',onClick:function(){pickMore();}}));
       list.appendChild(tRow(0,{icon:'+',color:'#4ec9b0',label:'New chat\u2026',cls:'tree-act',onClick:function(){POST({type:'newTab'});}}));
@@ -853,6 +954,118 @@
   function commandDone(x){
     var mark=x.timedOut?'\u23F1 ':(x.ok?'\u2713 ':'\u2717 ');
     showText({title:mark+x.cmd.split('\n')[0]+' \u00B7 '+x.cwd.split('/').pop(),path:x.cwd,text:(x.output||'(no output)')+(x.timedOut?'\n\u2014 killed after 5 min':'')},0);
+  }
+  // ---------- terminal (panel dưới, desktop) ----------
+  /**
+   * Như terminal của VS Code: shell thật trên PTY phía app (term.rs), vẽ bằng xterm.js nạp lười lần mở đầu. Ẩn panel
+   * hay tải lại trang không giết shell — lần mở sau gắn lại và nhận scrollback. Đóng hẳn: nút 🗑 hoặc `exit`.
+   */
+  var termRoot='',termP=null,termList=[],termCur=null,termLib=null,TERM_OPEN='devhub.termOpen',TERM_H='devhub.termH';
+  function termLoad(){
+    if(termLib)return termLib;
+    function add(tag,src){return new Promise(function(ok,bad){var e=document.createElement(tag);
+      if(tag==='link'){e.rel='stylesheet';e.href=src;}else e.src=src; e.onload=ok; e.onerror=bad; document.head.appendChild(e);});}
+    var v=(document.querySelector('meta[name="devhub-build"]')||{}).content||'',nonce=(document.querySelector('meta[name="devhub-nonce"]')||{}).content||'';
+    // xterm tự tạo <style> (theme, cỡ ô) mà CSP chỉ nhận thẻ mang nonce. Trang này không tự tạo <style> ở đâu khác.
+    if(nonce&&!document.__styleNonce){document.__styleNonce=1;var ce=Document.prototype.createElement;
+      Document.prototype.createElement=function(tag){var e=ce.apply(this,arguments);if(String(tag).toLowerCase()==='style')e.nonce=nonce;return e;};}
+    termLib=Promise.all([add('link','/assets/xterm.css?v='+v),add('script','/assets/xterm.js?v='+v)]).then(function(){return add('script','/assets/xterm-fit.js?v='+v);});
+    termLib.catch(function(){termLib=null;}); return termLib;
+  }
+  function termTheme(){
+    var cs=getComputedStyle(document.body),g=function(k,d){return (cs.getPropertyValue(k)||'').trim()||d;},dark=!document.body.classList.contains('vscode-light');
+    return {background:g('--vscode-editor-background',dark?'#1e1e1e':'#ffffff'),foreground:g('--vscode-editor-foreground',dark?'#cccccc':'#333333'),
+      cursor:g('--accent','#d97757'),selectionBackground:dark?'rgba(120,140,170,.4)':'rgba(80,120,200,.25)'};
+  }
+  function termPanel(){
+    if(termP)return termP;
+    termP=document.createElement('div'); termP.id='term-panel';
+    var grip=document.createElement('div'); grip.id='term-grip'; termP.appendChild(grip);
+    var bar=document.createElement('div'); bar.className='term-bar';
+    var tl=document.createElement('div'); tl.className='term-tabs'; bar.appendChild(tl);
+    function btn(t,title,fn){var b=document.createElement('button');b.className='term-btn';b.textContent=t;b.title=title;b.onclick=fn;bar.appendChild(b);return b;}
+    btn('+','New terminal',function(){termNew();});
+    var sp=document.createElement('span'); sp.className='spacer'; bar.appendChild(sp);
+    btn('\uD83D\uDDD1','Kill terminal',function(){if(termCur)fetch('/api/term/kill',{method:'POST',body:JSON.stringify({id:termCur.id})});});
+    btn('\u00D7','Hide panel (shells keep running) \u2014 \u2303`',function(){termShow(false);});
+    termP.appendChild(bar);
+    var body=document.createElement('div'); body.className='term-body'; termP.appendChild(body); termP._body=body; termP._tabs=tl;
+    // Gõ trong terminal không được chạm phím tắt của trang (Esc đóng sheet, ⌘⇧[ …); ⌘B/⌘Q vẫn đi qua.
+    termP.addEventListener('keydown',function(e){if(!e.metaKey)e.stopPropagation();});
+    try{var h0=+localStorage.getItem(TERM_H);if(h0)document.documentElement.style.setProperty('--term-h',h0+'px');}catch(e){}
+    grip.onmousedown=function(e){
+      if(e.button!==0)return; e.preventDefault(); grip.classList.add('on'); document.body.classList.add('term-resizing');
+      function hOf(y){return Math.round(Math.max(90,Math.min(window.innerHeight-y,window.innerHeight-200)));}
+      function mv(ev){document.documentElement.style.setProperty('--term-h',hOf(ev.clientY)+'px');}
+      function up(ev){document.removeEventListener('mousemove',mv,true);document.removeEventListener('mouseup',up,true);
+        grip.classList.remove('on');document.body.classList.remove('term-resizing');try{localStorage.setItem(TERM_H,String(hOf(ev.clientY)));}catch(e){}}
+      document.addEventListener('mousemove',mv,true);document.addEventListener('mouseup',up,true);
+    };
+    if(window.ResizeObserver)new ResizeObserver(function(){termFit();}).observe(body);
+    document.body.appendChild(termP); return termP;
+  }
+  function termFit(){var t=termCur;if(!t||!termP||!document.body.classList.contains('term-open'))return;try{t.fit.fit();}catch(e){}}
+  function termTabs(){
+    var tl=termP._tabs; tl.textContent='';
+    termList.forEach(function(t,i){
+      var b=document.createElement('div'); b.className='term-tab'+(t===termCur?' on':''); b.title=t.cwd;
+      b.textContent=(i+1)+': '+(t.cwd.replace(/\/+$/,'').split('/').pop()||'~'); b.onclick=function(){termSelect(t);}; tl.appendChild(b);
+    });
+  }
+  function termSelect(t){
+    termCur=t; termList.forEach(function(o){o.view.style.display=o===t?'':'none';});
+    termTabs(); termFit(); if(t)try{t.x.focus();}catch(e){}
+  }
+  function termAttach(info){
+    var view=document.createElement('div'); view.className='term-view'; termP._body.appendChild(view);
+    var x=new window.Terminal({fontFamily:'Menlo, Monaco, "SF Mono", monospace',fontSize:12.5,lineHeight:1.15,cursorBlink:true,scrollback:5000,theme:termTheme(),allowProposedApi:false});
+    var fit=new window.FitAddon.FitAddon(); x.loadAddon(fit); x.open(view);
+    var t={id:info.id,cwd:info.cwd,x:x,fit:fit,view:view,ws:null}; termList.push(t);
+    var enc=new TextEncoder();
+    x.onData(function(d){if(t.ws&&t.ws.readyState===1)t.ws.send(enc.encode(d));});
+    x.onResize(function(s){if(t.ws&&t.ws.readyState===1)t.ws.send(JSON.stringify({resize:[s.cols,s.rows]}));});
+    function connect(){
+      var ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/api/term/ws?id='+t.id); ws.binaryType='arraybuffer'; t.ws=ws;
+      // Gắn lại = scrollback phát lại từ đầu ⇒ xoá màn cũ trước để khỏi in hai lần.
+      ws.onopen=function(){x.reset(); ws.send(JSON.stringify({resize:[x.cols,x.rows]}));};
+      ws.onmessage=function(e){x.write(new Uint8Array(e.data));};
+      ws.onclose=function(){if(t.ws!==ws)return; t.ws=null;
+        fetch('/api/term').then(function(r){return r.json();}).then(function(l){
+          if(l.some(function(o){return o.id===t.id;})){setTimeout(function(){if(!t.ws&&termList.indexOf(t)>=0)connect();},800);return;}
+          termDrop(t);
+        }).catch(function(){setTimeout(function(){if(!t.ws&&termList.indexOf(t)>=0)connect();},2000);});
+      };
+    }
+    connect(); return t;
+  }
+  // Shell đã thoát (exit/kill): bỏ tab; hết tab thì gập panel — mở lại sẽ tạo shell mới.
+  function termDrop(t){
+    var i=termList.indexOf(t); if(i<0)return; termList.splice(i,1); try{t.x.dispose();}catch(e){} t.view.remove();
+    if(termCur===t)termSelect(termList[i]||termList[i-1]||null); else termTabs();
+    if(!termList.length)termShow(false);
+  }
+  function termNew(){
+    return termLoad().then(function(){
+      return fetch('/api/term',{method:'POST',body:JSON.stringify({cwd:termRoot||'~',cols:termCur?termCur.x.cols:100,rows:termCur?termCur.x.rows:16})});
+    }).then(function(r){if(!r.ok)throw new Error('spawn');return r.json();}).then(function(info){termSelect(termAttach(info));});
+  }
+  function termShow(on){
+    try{localStorage.setItem(TERM_OPEN,on?'1':'0');}catch(e){}
+    if(!on){document.body.classList.remove('term-open');var i=document.getElementById('input');if(i)try{i.focus();}catch(e){}return;}
+    termPanel(); document.body.classList.add('term-open');
+    termLoad().then(function(){
+      if(termList.length){termSelect(termCur||termList[0]);return;}
+      // Gắn lại các shell còn sống (trang vừa tải lại); không có thì mở một cái ở project đang xem.
+      return fetch('/api/term').then(function(r){return r.json();}).then(function(l){
+        if(!l.length)return termNew();
+        l.forEach(function(o){if(!termList.some(function(t){return t.id===o.id;}))termAttach(o);}); termSelect(termList[termList.length-1]);
+      });
+    }).catch(function(){termShow(false);});
+  }
+  function termToggle(){termShow(!document.body.classList.contains('term-open'));}
+  if(isDesk()){
+    document.addEventListener('keydown',function(e){if(e.ctrlKey&&!e.metaKey&&!e.altKey&&e.code==='Backquote'){e.preventDefault();e.stopPropagation();termToggle();}},true);
+    try{if(localStorage.getItem(TERM_OPEN)==='1')setTimeout(function(){termShow(true);},0);}catch(e){}
   }
   // ---------- SQL (config.json `sql`) ----------
   /**
