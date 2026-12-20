@@ -48,8 +48,12 @@ jobs:
           restore-keys: ${{ runner.os }}-${{ runner.arch }}-cargo-
       - run: cargo build --bins
       - run: cargo test
-      - run: Get-ChildItem target\debug -File | Where-Object { $_.Extension -in '.exe', '.dll', '.pak', '.dat', '.bin' } | Select-Object Name, Length
-      - run: node tests/e2e/smoke-windows.js target\debug\devhub.exe
+      - run: Get-ChildItem .cef -Recurse -Filter libcef.dll | Select-Object FullName, Length
+      # Smoke chạy trên đúng gói người dùng tải về (exe + runtime CEF cạnh nhau), bản debug cho nhanh.
+      - run: powershell -File scripts\bundle-windows.ps1
+        env:
+          DEBUG: '1'
+      - run: node tests/e2e/smoke-windows.js dist\DevHub\devhub.exe
       - run: powershell -File scripts\bundle-windows.ps1
       - uses: actions/upload-artifact@v4
         with:

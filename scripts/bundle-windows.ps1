@@ -1,5 +1,6 @@
 # Đóng gói Dev Hub cho Windows x64: dist\DevHub\ (devhub.exe + devhub-helper.exe + runtime CEF) + zip.
-# build.rs của cef-dll-sys đã chép runtime CEF cạnh exe trong target\<profile>; ở đây chỉ nhặt đúng các file chạy cần.
+# Runtime CEF lấy thẳng từ thư mục CEF đã tải (.cef\<ver>\cef_windows_*, chỗ có libcef.dll) — không dựa vào việc
+# build.rs của cef-dll-sys chép ra target\<profile> (trên CI thư mục đó không có DLL nào ⇒ exe chết 0xC0000135).
 # Dùng: powershell -File scripts\bundle-windows.ps1        ($env:DEBUG=1 ⇒ bản debug cho nhanh)
 $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '..')
@@ -15,10 +16,15 @@ $app = 'dist\DevHub'
 if (Test-Path $app) { Remove-Item -Recurse -Force $app }
 New-Item -ItemType Directory -Force $app | Out-Null
 Copy-Item "$out\devhub.exe", "$out\devhub-helper.exe" $app
+$dll = Get-ChildItem .cef -Recurse -Filter libcef.dll -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match 'cef_windows' } |
+  Sort-Object LastWriteTime -Descending | Select-Object -First 1
+if (-not $dll) { throw 'không thấy libcef.dll trong .cef — chạy cargo build trước (build.rs tải CEF)' }
+$cef = $dll.DirectoryName
 # libcef.dll, chrome_elf.dll, d3dcompiler/libEGL/libGLESv2, vk_swiftshader…, *.pak, icudtl.dat, v8_context_snapshot.bin.
-Get-ChildItem $out -File | Where-Object { $_.Extension -in '.dll', '.pak', '.dat', '.bin' } | Copy-Item -Destination $app
-if (-not (Test-Path "$out\locales")) { throw "thiếu $out\locales — build.rs của cef-dll-sys chưa chép runtime CEF" }
-Copy-Item -Recurse "$out\locales" $app
+Get-ChildItem $cef -File | Where-Object { $_.Extension -in '.dll', '.pak', '.dat', '.bin', '.json' -and $_.Name -ne 'archive.json' } | Copy-Item -Destination $app
+$loc = @("$cef\locales", (Join-Path (Split-Path $cef) 'Resources\locales')) | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $loc) { throw "thiếu thư mục locales cạnh $cef" }
+Copy-Item -Recurse $loc $app
 if (-not (Test-Path "$app\libcef.dll")) { throw 'thiếu libcef.dll trong gói' }
 $zip = "dist\DevHub-$version-windows-x64.zip"
 if (Test-Path $zip) { Remove-Item $zip }
