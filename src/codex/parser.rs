@@ -271,7 +271,9 @@ pub fn history_counters(events: &[Value]) -> Map<String, Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn home() -> PathBuf { PathBuf::from("/h/.codex") }
+    /// Đường dẫn tuyệt đối theo nền tảng: trên Windows `/a` không tuyệt đối (thiếu ổ đĩa) nên parser từ chối đúng.
+    fn abs(p: &str) -> String { if cfg!(windows) { format!("C:{p}") } else { p.to_string() } }
+    fn home() -> PathBuf { PathBuf::from(abs("/h/.codex")) }
     #[test]
     fn error_cua_exec_chi_la_warning() {
         let e = parse_event(&json!({"type":"error","message":"Reconnecting… 1/5"}), &home());
@@ -288,8 +290,8 @@ mod tests {
     }
     #[test]
     fn anh_ngoai_thu_muc_bi_tu_choi() {
-        assert!(image_event(&json!({"savedPath":"/h/.codex/generated_images/t/a.png"}), 1.0, &home()).unwrap()["path"].is_string());
-        assert!(image_event(&json!({"savedPath":"/h/.codex/generated_images/../auth.png"}), 1.0, &home()).is_none());
+        assert!(image_event(&json!({"savedPath":abs("/h/.codex/generated_images/t/a.png")}), 1.0, &home()).unwrap()["path"].is_string());
+        assert!(image_event(&json!({"savedPath":abs("/h/.codex/generated_images/../auth.png")}), 1.0, &home()).is_none());
         assert!(image_event(&json!({"result":"iVBORw0KGgo="}), 1.0, &home()).unwrap()["src"].as_str().unwrap().starts_with("data:image/png;base64,"));
     }
     #[test]
@@ -302,9 +304,9 @@ mod tests {
     }
     #[test]
     fn rollout_user_local_image_loc_rac() {
-        let r = json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"hi"},{"type":"local_image","path":"resume"},{"type":"local_image","path":"/a/b.png"}]}}});
+        let r = json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"hi"},{"type":"local_image","path":"resume"},{"type":"local_image","path":abs("/a/b.png")}]}}});
         let e = parse_history_record(&r, &home());
-        assert_eq!(e[0]["images"], json!(["/a/b.png"])); assert_eq!(e[0]["text"], "hi");
+        assert_eq!(e[0]["images"], json!([abs("/a/b.png")])); assert_eq!(e[0]["text"], "hi");
     }
     #[test]
     fn subagent_ghep_theo_thread() {
