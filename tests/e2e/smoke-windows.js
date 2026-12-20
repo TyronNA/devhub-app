@@ -3,7 +3,8 @@
 // run.js vẫn là bộ đầy đủ (Unix). Chạy: node tests/e2e/smoke-windows.js target\debug\devhub.exe
 const {spawn,execFileSync}=require('child_process');const fs=require('fs');const os=require('os');const path=require('path');
 const bin=path.resolve(process.argv[2]||'target/debug/devhub.exe');
-const tmp=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'devhub-win-')));const data=path.join(tmp,'data');const proj=path.join(tmp,'proj');const bdir=path.join(tmp,'bin');
+// .native: TEMP của runner là tên 8.3 (RUNNER~1); bản JS của realpathSync không mở rộng, PowerShell thì có.
+const tmp=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'devhub-win-')));const data=path.join(tmp,'data');const proj=path.join(tmp,'proj');const bdir=path.join(tmp,'bin');
 for(const d of [path.join(data,'devhub'),proj,bdir,path.join(tmp,'claude')])fs.mkdirSync(d,{recursive:true});
 const log=path.join(tmp,'fake.log');
 // Tên trần `fake-claude` trong config: chỉ tìm ra được nếu app tự dò PATHEXT (CreateProcess chỉ thêm .exe).
