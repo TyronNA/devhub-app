@@ -48,6 +48,7 @@ jobs:
           restore-keys: ${{ runner.os }}-${{ runner.arch }}-cargo-
       - run: cargo build --bins
       - run: cargo test
+      - run: Get-ChildItem target\debug -File | Where-Object { $_.Extension -in '.exe', '.dll', '.pak', '.dat', '.bin' } | Select-Object Name, Length
       - run: node tests/e2e/smoke-windows.js target\debug\devhub.exe
       - run: powershell -File scripts\bundle-windows.ps1
       - uses: actions/upload-artifact@v4

@@ -21,7 +21,9 @@ const msgs=[];let waiters=[];
 function waitFor(pred,ms=15000){const hit=msgs.find(pred);if(hit)return Promise.resolve(hit);return new Promise((res,rej)=>{const t=setTimeout(()=>rej(new Error('timeout: '+pred)),ms);waiters.push({pred,res:x=>{clearTimeout(t);res(x);}});});}
 const take=()=>{msgs.length=0;};
 (async()=>{try{
-  await Promise.race([ready,new Promise((_,j)=>setTimeout(()=>j(new Error('server không lên trong 20 s')),20000))]);
+  // Exe chết lúc nạp (vd thiếu DLL: 0xC0000135) thì không in gì ⇒ báo exit code thay vì chờ hết giờ.
+  const died=new Promise((_,j)=>{srv.on('exit',c=>j(new Error('server thoát, code '+c+' (0x'+((c>>>0).toString(16))+')')));srv.on('error',e=>j(e));});
+  await Promise.race([ready,died,new Promise((_,j)=>setTimeout(()=>j(new Error('server không lên trong 20 s')),20000))]);
   const lg=await fetch(base+'/api/login',{method:'POST',body:JSON.stringify({code:'1234'})});ok(lg.status===204,'login');
   const H={cookie:lg.headers.get('set-cookie').split(';')[0]};
   const res=await fetch(base+'/api/stream',{headers:H});const rd=res.body.getReader();let sb='';
