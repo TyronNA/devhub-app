@@ -10,7 +10,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/card-hero-dark.png">
-  <img src="docs/images/card-hero-light.png" alt="Without Dev Hub: an editor window per repo, about 1 GB. With Dev Hub: one native app starts the claude or codex CLI in each repo, and the same chat shows in the window and on your phone. 257 MB measured, a 3.7 MB Rust binary, no API keys, the phone page stays on your LAN.">
+  <img src="docs/images/card-hero-light.png" alt="Without Dev Hub: an editor window per repo, about 1 GB. With Dev Hub: one native app starts the claude or codex CLI in each repo, and the same chat shows in the window and on your phone. 257 MB measured, a 4.7 MB Rust binary, no API keys, the phone page stays on your LAN.">
 </picture>
 
 <p align="center"><img src="docs/images/desktop.png" width="820" alt="Dev Hub on macOS: workspaces, projects and chats in the left tree; a Claude chat with tool calls, a table and an Allow / Deny card on the right; context and quota rings by the prompt box"></p>
@@ -138,7 +138,7 @@ The bundle is signed with `SIGN_ID` or the SHA-1 in `~/.config/devhub/sign-ident
 holds that identity (an Apple Development certificate is enough), else ad-hoc. A certificate keeps the
 designated requirement fixed, so macOS remembers folder access across rebuilds; ad-hoc asks again.
 
-The release profile is LTO + one codegen unit + stripped: 3.7 MB binary, 1.8 MB zipped app.
+The release profile is LTO + one codegen unit + stripped: a 4.7 MB binary (2026-12-20). The zipped app is ~145 MB, almost all of it CEF.
 The icon is drawn by `scripts/make-icon.py` (Pillow) and committed as `assets/AppIcon.icns`, so
 bundling needs no Python.
 
@@ -181,7 +181,7 @@ web/             chat.js / chat.css forked from the extension (desktop keys, mem
                  VS Code API over SSE/POST + app-only drawer actions; mobile.css / desktop.css per form factor;
                  vendor/xterm = xterm.js 6.0.0 (one patched line, see server.rs), loaded only when the terminal opens
 tests/e2e/       real binary + fake CLI over HTTP: `node tests/e2e/run.js target/debug/devhub`
-scripts/         bundle-macos.sh, launch-agent.sh, make-icon.py; soak*.js = host and page soak over a copy of
+scripts/         bundle-macos.sh, launch-agent.sh, restart-app.sh (relaunch after a release), make-icon.py; soak*.js = host and page soak over a copy of
                  real data: RSS, heap, DOM, broken images; demo.js + demo-claude.js = sample data + scripted fake CLI
 docs/cards/      build.js renders the README cards (light + dark PNG) into docs/images/ with headless Chrome
 ```
@@ -193,18 +193,26 @@ In daily use on macOS; the VS Code extension it replaces is retired on this mach
 - **Chats:** Claude and Codex (both accounts), queueing, permissions, images, compaction. `maxConcurrentTurns`
   caps running turns per account (main/alt Claude, codex, codex-biz); past it a turn waits and starts itself. Queued
   prompts are written to `devhub/queues.json`; after a restart or crash they come back as a warning
-  in their chat when it is opened — shown, never re-sent.
-- **Desktop window:** a pinned workspace → project → chat tree (☰ / ⌘B), a tab strip, Enter sends,
-  ⇧Enter is a newline, ⌘⇧] / ⌘⇧[ jump between running chats.
-- **Tools:** ports, agents, git chip, VPN, 2FA codes, notifications, CLI update check.
+  in their chat when it is opened — shown, never re-sent. A project can run on a second Claude account:
+  `claude.altAccountFile` lists its root, and your `claude.executable` wrapper reads the same file.
+- **Composer:** unsent text is kept per chat, so it no longer follows you across tabs. Paste or drop
+  an image onto the window; ✏️ (on the phone: 📎 → Draw) opens a sketch pad that attaches the drawing,
+  or draws over the attached image at its native size.
+- **Desktop window:** a pinned workspace → project → chat tree (☰ / ⌘B, drag its edge to resize), a tab
+  strip with a short repo tag per tab (drag to reorder; right-click: Close / Others / Right / Left / All),
+  Enter sends, ⇧Enter is a newline, ⌘⇧] / ⌘⇧[ jump between running chats. A project can name a Chrome
+  profile (Projects → Chrome profile…): links in its chats open in that profile.
+- **Tools:** ports, agents, git chip, VPN, 2FA codes, notifications, CLI update check, and a read-only
+  SQL pane when `sql` is set in `config.json`.
   Desktop: ⌃` / `>_` opens a terminal panel under the chat (shells live on when it is hidden). Phone: `>_` runs a
   pasted command (one-shot, no PTY/stdin, 5 min cap) in the open project's root with the login shell.
 - **Phone:** the same page with a swipe drawer and a flat list, used daily as a Home Screen PWA on
   the owner's iPhone. Only the PWA composer gap (24px) was tuned on the device; the rest of the
   layout was checked in an emulated iPhone viewport.
-- **Files:** clicking a path opens it in its default app on the desktop. On the phone, images and
-  video play inline and text files open in a read-only sheet (`/api/text`: files inside a registered
-  project only, keys/`.env` refused, first 1 MB, `path:line` jumps to the line).
+- **Files:** clicking a path to a text file opens a read-only viewer, on the desktop as on the phone
+  (`/api/text`: files inside a registered project only, keys/`.env` refused, first 1 MB, `path:line`
+  jumps to the line); the desktop viewer has a button to open it externally. Images play inline;
+  anything the viewer refuses goes to its default app on the desktop.
 - **Not built:** Planner and its `kind:"http"` task agents (dropped; they still start/stop/status),
   Linux packaging.
 

@@ -91,7 +91,7 @@ hero:()=>`<section style="background:linear-gradient(135deg,var(--teal-soft),var
   </svg>
   <div class="grid g4" style="margin-top:14px">
     <div class="stat"><div class="v" style="color:var(--teal)">257 MB</div><div class="l">app + Chromium helpers, measured</div></div>
-    <div class="stat"><div class="v">3.7 MB</div><div class="l">Rust binary, no Node or Electron</div></div>
+    <div class="stat"><div class="v">4.7 MB</div><div class="l">Rust binary, no Node or Electron</div></div>
     <div class="stat"><div class="v">0</div><div class="l">API keys: uses your own CLI login</div></div>
     <div class="stat"><div class="v" style="color:var(--violet)">LAN</div><div class="l">phone page, no cloud relay</div></div>
   </div>
@@ -138,11 +138,11 @@ flow:()=>`<section>
 
 features:()=>{const f=[
   ['folder','teal','Every project, one window',['Workspaces → projects → chats','Tabs, <kbd>⌘B</kbd> toggles the tree','<kbd>⌘⇧]</kbd> <kbd>⌘⇧[</kbd> jump between running chats']],
-  ['image','violet','Shows what the agent made',['Images, GIF, video play inline','Click a path: opens in its app','Paste screenshots into the prompt']],
+  ['image','violet','Shows what the agent made',['Images, GIF, video play inline','Click a path: read-only file viewer','Paste, drop or sketch an image']],
   ['queue','blue','Nothing hangs or gets lost',['Prompts queue during a turn','Queue survives a restart, never re-sent','Closing the window keeps turns running']],
   ['gauge','amber','Limits at a glance',['Context, 5-hour, 7-day rings','Model + effort per chat','Compaction for Claude and Codex']],
   ['term','blue','Claude and Codex',['One long-lived claude per chat','Codex, and a second Codex account','Old terminal chats picked up']],
-  ['plug','teal','Dev tools built in',['Ports by project · git chip','Bots: start / stop / logs','VPN · 2FA codes · run a command']],
+  ['plug','teal','Dev tools built in',['Terminal panel · read-only SQL','Ports by project · git chip · bots','VPN · 2FA codes · run a command']],
 ];return `<section>
   ${head('puzzle','teal','What you get','')}
   <div class="grid g3">${f.map(([i,c,t,rows])=>`<div class="sc">${ic(i,c)}<h3>${t}</h3><ul>${rows.map(r=>`<li>${r}</li>`).join('')}</ul></div>`).join('')}</div>
