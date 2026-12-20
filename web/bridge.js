@@ -118,6 +118,7 @@
       if(x.type==='portKilled'){portKilled(x);return;}
       if(x.type==='agentDone'){agentDone(x);return;}
       if(x.type==='vpnDone'){vpnDone(x);return;}
+      if(x.type==='unlockDone'){pickMore((x.ok?'\u2713 ':'\u2717 ')+(x.detail||''));return;}
       if(x.type==='commandDone'){commandDone(x);return;}
       if(x.type==='totpChanged'){pickTotp();return;}
       if(x.type==='cliUpdates'){cliDrifts=x.drifts||[];markMore();if(docked)renderTree();return;}
@@ -291,11 +292,14 @@
     head.appendChild(document.createTextNode('History'));
     var tools=document.createElement('span'); tools.className='sheet-tools';
     tools.appendChild(headBtn('\u27F3','Refresh history',function(){POST({type:'refreshHistory'});}));
-    tools.appendChild(headBtn('\uD83D\uDCC1','Projects',function(){settle(false);manageProjects();}));
-    tools.appendChild(headBtn('\uD83D\uDD0C','Ports',function(){settle(false);pickPorts();}));
-    tools.appendChild(headBtn('\uD83E\uDD16','Agents',function(){settle(false);pickAgents();}));
-    tools.appendChild(headBtn('>_',isDesk()?'Terminal (\u2303`)':'Run a command',function(){settle(false);if(isDesk())termToggle();else pickTerminal();}));
-    if(sqlOn())tools.appendChild(headBtn('\uD83D\uDDC4','SQL',function(){settle(false);openSql();}));
+    // Điện thoại: drawer chỉ rộng 82% ⇒ 8 nút tràn ra ngoài, đè lên chat. Chỉ giữ ⟳ ⚙ +, phần còn lại nằm trong ⚙.
+    if(isDesk()){
+      tools.appendChild(headBtn('\uD83D\uDCC1','Projects',function(){settle(false);manageProjects();}));
+      tools.appendChild(headBtn('\uD83D\uDD0C','Ports',function(){settle(false);pickPorts();}));
+      tools.appendChild(headBtn('\uD83E\uDD16','Agents',function(){settle(false);pickAgents();}));
+      tools.appendChild(headBtn('>_','Terminal (\u2303`)',function(){settle(false);termToggle();}));
+      if(sqlOn())tools.appendChild(headBtn('\uD83D\uDDC4','SQL',function(){settle(false);openSql();}));
+    }
     var more=headBtn('\u2699','VPN, 2FA, updates',function(){settle(false);pickMore();});more.id='more-btn';tools.appendChild(more);markMore();
     tools.appendChild(headBtn('+','New chat',function(){settle(false);POST({type:'newTab'});}));
     head.appendChild(tools); return head;
@@ -901,11 +905,16 @@
   var cliDrifts=[];
   function markMore(){var b=document.getElementById('more-btn');if(b)b.textContent=cliDrifts.length?'\u2699\u2191':'\u2699';}
   function pickMore(note){
-    var items=[{label:'VPN',value:'vpn'},{label:'2FA codes',value:'totp'}];
+    var items=[];
+    if(!isDesk()){items.push({label:'\uD83D\uDD13 Unlock Mac',value:'unlock'},{label:'\uD83D\uDCC1 Projects',value:'projects'},{label:'\uD83D\uDD0C Ports',value:'ports'},{label:'\uD83E\uDD16 Agents',value:'agents'},{label:'>_ Run a command',value:'term'});if(sqlOn())items.push({label:'\uD83D\uDDC4 SQL',value:'sql'});}
+    items.push({label:'VPN',value:'vpn'},{label:'2FA codes',value:'totp'});
     cliDrifts.forEach(function(d){items.push({label:'Update '+d.provider+' CLI',description:d.installed+' \u2192 '+d.latest,value:'cli',drift:d});});
     items.push({label:'Sign out other devices\u2026',description:'every other phone/browser must enter the passcode again',value:'rotate'});
     openSheet('More',items,function(it){
       if(it.value==='vpn')pickVpn();else if(it.value==='totp')pickTotp();
+      else if(it.value==='projects')manageProjects();else if(it.value==='ports')pickPorts();else if(it.value==='agents')pickAgents();else if(it.value==='term')pickTerminal();else if(it.value==='sql')openSql();
+      // Server chỉ gõ khi màn đang khoá thật; mất ~5–15 s (bật màn, đăng nhập VNC, chờ mở).
+      else if(it.value==='unlock'){POST({type:'unlockMac'});pickMore('Unlocking the Mac\u2026');}
       // Không tự chạy npm: lệnh cài global phải được nhìn thấy trước khi chạy.
       else if(it.value==='cli')openSheet('Run this?',[{label:it.drift.command,description:'runs in a login shell; may take a minute',value:'yes'},{label:'Copy command',value:'copy'},{label:'Cancel',value:'no'}],function(k){
         if(k.value==='yes')POST({type:'cliUpdate',provider:it.drift.provider});else if(k.value==='copy')copyText('Command',it.drift.command);},true);

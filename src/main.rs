@@ -11,6 +11,7 @@ mod agents;
 mod cli;
 mod totp;
 mod vpn;
+mod unlock;
 mod server;
 mod sql;
 mod store;

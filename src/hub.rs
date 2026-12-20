@@ -1105,6 +1105,10 @@ impl Hub {
                     let _ = tx.send(Cmd::Post { client, msg: r });
                 });
             }
+            "unlockMac" => {
+                let (tx, client) = (self.tx.clone(), client.to_string());
+                tokio::task::spawn_blocking(move || { let mut r = crate::unlock::run(); r["type"] = json!("unlockDone"); let _ = tx.send(Cmd::Post { client, msg: r }); });
+            }
             "totpAdd" => {
                 let raw = m["uri"].as_str().unwrap_or("");
                 let mut e = crate::totp::parse(raw, "2FA")?;
