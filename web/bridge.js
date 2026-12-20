@@ -792,7 +792,7 @@
         s.projects.map(function(p){return {label:p.name,description:byWs[p.workspaceId]||'',value:p.id,p:p};}));
       openSheet('Projects',items,function(it){
         if(it.value==='__add__')addProject();
-        else if(it.value==='__ws__')openInput('New workspace','','MongTienHiep / EntroWork',function(v){if(v.trim())POST({type:'addWorkspace',name:v});});
+        else if(it.value==='__ws__')openInput('New workspace','','Work / Personal',function(v){if(v.trim())POST({type:'addWorkspace',name:v});});
         else projectActions(it.p,byWs[it.p.workspaceId]||'');
       });
     });

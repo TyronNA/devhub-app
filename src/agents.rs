@@ -135,7 +135,7 @@ pub fn thread_sql(t: &[String], msg: Option<&[String]>, run: Option<&[String]>, 
 }
 /// Slack ts là giây, chỗ khác là mili.
 pub fn to_ms(v: &Value) -> f64 { let n = v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok())).unwrap_or(0.0); if !(n > 0.0) { 0.0 } else if n > 1e12 { n } else { n * 1000.0 } }
-/// odoo-review-bot lưu input_preview là JSON (cắt cụt ở 70 ký tự): hiện `command` thay vì cả cục.
+/// Bot kiểu review lưu input_preview là JSON (cắt cụt ở 70 ký tự): hiện `command` thay vì cả cục.
 pub fn pretty_title(raw: &str) -> String {
     let mut t = raw.trim().to_string();
     if t.starts_with('{') {

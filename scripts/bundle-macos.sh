@@ -11,7 +11,10 @@ export PATH="$HOME/.cargo/bin:$PATH"
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 APP="dist/Dev Hub.app"
 # Chromium (CEF) chỉ có bản arm64 trong .cef ⇒ không còn bản universal.
-if [ "${DEBUG:-0}" = 1 ]; then cargo build --bins; OUT=target/debug; else cargo build --release --bins; OUT=target/release; fi
+# Bản release đi lên GitHub: đường dẫn panic của crate (~/.cargo/registry/…) lộ tên user máy build ⇒ remap về ~.
+# Dựng từ $HOME lúc chạy, không ghi vào .cargo/config.toml (chính dòng đó sẽ lộ tên trong repo public).
+if [ "${DEBUG:-0}" = 1 ]; then cargo build --bins; OUT=target/debug
+else RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=~" cargo build --release --bins; OUT=target/release; fi
 BIN=$OUT/devhub; ARCH=$(uname -m)
 CEF_FW=$(ls -d .cef/*/cef_macos_*/"Chromium Embedded Framework.framework" | tail -1)
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
