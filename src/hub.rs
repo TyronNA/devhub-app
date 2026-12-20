@@ -777,10 +777,12 @@ impl Hub {
             let (id, t) = (format!("{}|{}", s.provider, s.native_session_id), title.clone());
             tokio::task::spawn_blocking(move || crate::notify::post(&id, "Dev Hub", &t, &body)); return;
         }
-        let mut c = std::process::Command::new("osascript");
+        // Windows: chưa có toast của app (notify.rs) ⇒ chỉ toast trong trang.
+        if cfg!(windows) { return; }
+        let mut c = crate::sys::command("osascript");
         c.args(["-e", "on run argv", "-e", "display notification (item 2 of argv) with title \"Dev Hub\" subtitle (item 1 of argv)", "-e", "end run", &title, &body]);
         if cfg!(target_os = "macos") { tokio::task::spawn_blocking(move || { let _ = crate::agents::run(c, std::time::Duration::from_secs(5), false); }); }
-        else { tokio::task::spawn_blocking(move || { let mut n = std::process::Command::new("notify-send"); n.args([&title, &body]); let _ = crate::agents::run(n, std::time::Duration::from_secs(5), false); }); }
+        else { tokio::task::spawn_blocking(move || { let mut n = crate::sys::command("notify-send"); n.args([&title, &body]); let _ = crate::agents::run(n, std::time::Duration::from_secs(5), false); }); }
     }
     fn settle(&mut self, id: &str, allow: bool, answers: Option<Value>, expired: bool, from: Option<&str>) {
         let Some(p) = self.perms.remove(id) else { return };
@@ -1139,8 +1141,7 @@ impl Hub {
                 tokio::task::spawn_blocking(move || {
                     // $SHELL thay vì /bin/sh: lệnh dán từ chỗ khác thường viết cho zsh. Không có stdin/tty ⇒ lệnh hỏi
                     // mật khẩu/xác nhận nhận EOF ngay chứ không treo; hết 5 phút thì giết cả process group.
-                    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-                    let mut c = std::process::Command::new(shell); c.arg("-lc").arg(&cmd).current_dir(&cwd);
+                    let mut c = crate::sys::user_sh(&cmd); c.current_dir(&cwd);
                     let (out, ok, timed) = crate::agents::run(c, std::time::Duration::from_secs(300), true);
                     let lines: Vec<&str> = out.lines().collect();
                     let msg = json!({"type":"commandDone","cmd":cmd,"cwd":cwd.to_string_lossy(),"ok":ok,"timedOut":timed,"output":lines[lines.len().saturating_sub(3000)..].join("\n")});
@@ -1211,8 +1212,7 @@ impl Hub {
             "revealProject" => {
                 let id = id_ok(&m["projectId"]).unwrap_or_default();
                 let pr = self.store.project(&id).ok_or("That project is gone.")?;
-                let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-                let mut c = std::process::Command::new(opener); c.arg(&pr.root_path).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+                let mut c = crate::sys::opener(&pr.root_path); c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
                 crate::agents::spawn_reaped(c).map_err(|e| e.to_string())?;
             }
             "setChromeProfile" => {
@@ -1228,12 +1228,7 @@ impl Hub {
                 if !(href.starts_with("https://") || href.starts_with("http://")) { return Err("Refused to open a non-http link.".into()); }
                 // Đọc lại từ store: c.project là bản chụp lúc mở chat, đổi profile sau đó sẽ không thấy.
                 let prof = self.clients.get(client).and_then(|c| c.project.as_ref()).and_then(|p| self.store.project(&p.id)).and_then(|p| p.chrome_profile.clone());
-                let mut c = std::process::Command::new(if cfg!(target_os = "macos") { "open" } else { "xdg-open" });
-                match prof {
-                    // -n: Chrome đang chạy thì `open -a` bỏ qua --args; bản mới chuyển URL sang tiến trình cũ rồi thoát.
-                    Some(p) if cfg!(target_os = "macos") => { c.args(["-na", "Google Chrome", "--args"]).arg(format!("--profile-directory={p}")).arg(href); }
-                    _ => { c.arg(href); }
-                }
+                let mut c = prof.and_then(|p| crate::sys::chrome_with_profile(&p, href)).unwrap_or_else(|| crate::sys::opener(href));
                 c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
                 crate::agents::spawn_reaped(c).map_err(|e| e.to_string())?;
             }

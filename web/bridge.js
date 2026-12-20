@@ -1376,14 +1376,23 @@
   },true);
   if(isDesk()){document.documentElement.classList.add('desk');document.body.classList.add('desk');}
   // Cửa sổ app: thanh tiêu đề trong suốt (window.rs) ⇒ trang tự làm vùng kéo. Chỉ chỗ trống của các thanh trên cùng;
-  // bấm đúp = zoom như thanh tiêu đề thật.
-  if(isDesk()&&window.ipc&&window.ipc.postMessage){
+  // bấm đúp = zoom như thanh tiêu đề thật. Windows giữ thanh tiêu đề thật ⇒ không chừa chỗ nút đèn, không tự kéo.
+  if(isDesk()&&window.ipc&&window.ipc.postMessage&&!/Windows NT/.test(navigator.userAgent)){
     document.documentElement.classList.add('ntb');
     document.addEventListener('mousedown',function(e){
       var t=e.target; if(e.button!==0||!t||!t.closest)return;
       if(!t.closest('header,#tabs,body.docked .drawer-box .sheet-head')||t.closest('button,input,textarea,select,a,.tab'))return;
       e.preventDefault(); window.ipc.postMessage(e.detail===2?'zoom':'drag');
     });
+  }
+  // Cửa sổ app trên Windows không có menu bar (window.rs) ⇒ trang gửi Ctrl+Q (thoát, hỏi nếu còn chat chạy) / Ctrl+Shift+I.
+  if(isDesk()&&window.ipc&&window.ipc.postMessage&&/Windows NT/.test(navigator.userAgent)){
+    document.addEventListener('keydown',function(e){
+      if(!e.ctrlKey||e.altKey||e.metaKey)return;
+      var k=(e.key||'').toLowerCase();
+      if(k==='q'&&!e.shiftKey){e.preventDefault();window.ipc.postMessage('quit');}
+      else if(k==='i'&&e.shiftKey){e.preventDefault();window.ipc.postMessage('devtools');}
+    },true);
   }
   (function(){
     var left=document.querySelector('header .left');if(!left)return;

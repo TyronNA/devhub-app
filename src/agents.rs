@@ -37,10 +37,10 @@ pub fn parse_status(out: &str) -> (bool, String) {
     (running, if first.is_empty() { (if running { "running" } else { "stopped" }).into() } else { first })
 }
 
-/// `/bin/sh -lc` trong process group riêng: hết giờ thì giết cả nhóm (`make logs` thường là `tail -f`).
-/// Trả (stdout+stderr, exit ok, hết giờ).
+/// `/bin/sh -lc` (Windows: PowerShell) trong process group riêng: hết giờ thì giết cả nhóm (`make logs` thường là
+/// `tail -f`). Trả (stdout+stderr, exit ok, hết giờ).
 pub fn run_sh(cmd: &str, cwd: &Path, timeout: Duration) -> (String, bool, bool) {
-    let mut c = Command::new("/bin/sh"); c.arg("-lc").arg(cmd).current_dir(cwd);
+    let mut c = crate::sys::sh(cmd); c.current_dir(cwd);
     run(c, timeout, true)
 }
 /// Bắn rồi quên (`open`): vẫn phải có người wait — Child bị drop không tự reap, mỗi lần mở link/file
@@ -50,8 +50,9 @@ pub fn spawn_reaped(mut c: Command) -> std::io::Result<()> { let mut ch = c.spaw
 /// hộp thoại quyền (TCC) — màn hình khoá thì là mãi mãi.
 /// `merge_err=false`: stderr bỏ đi — output là dữ liệu máy đọc (JSON, porcelain -z).
 pub fn run(mut c: Command, timeout: Duration, merge_err: bool) -> (String, bool, bool) {
-    use std::os::unix::process::CommandExt;
-    let child = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0).spawn();
+    #[cfg(unix)]
+    { use std::os::unix::process::CommandExt; c.process_group(0); }
+    let child = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
     let mut child = match child { Ok(c) => c, Err(e) => return (format!("cannot run: {e}"), false, false) };
     let rd = |p: Option<Box<dyn Read + Send>>| std::thread::spawn(move || { let mut s = Vec::new(); if let Some(mut p) = p { let _ = p.by_ref().take(4 * 1024 * 1024).read_to_end(&mut s); } s });
     let (o, e) = (rd(child.stdout.take().map(|x| Box::new(x) as _)), rd(child.stderr.take().map(|x| Box::new(x) as _)));
@@ -60,7 +61,7 @@ pub fn run(mut c: Command, timeout: Duration, merge_err: bool) -> (String, bool,
         match child.try_wait() {
             Ok(Some(st)) => break (st.success(), false),
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
-            _ => { unsafe { libc_kill(-(child.id() as i32), 9); } let _ = child.wait(); break (false, true); }
+            _ => { kill_group(child.id()); let _ = child.wait(); break (false, true); }
         }
     };
     let mut out = String::from_utf8_lossy(&o.join().unwrap_or_default()).into_owned();
@@ -68,7 +69,10 @@ pub fn run(mut c: Command, timeout: Duration, merge_err: bool) -> (String, bool,
     if merge_err && !err.trim().is_empty() { if !out.is_empty() && !out.ends_with('\n') { out.push('\n'); } out.push_str(&err); }
     (out, ok, timed)
 }
-unsafe extern "C" { #[link_name = "kill"] fn libc_kill(pid: i32, sig: i32) -> i32; }
+#[cfg(unix)]
+fn kill_group(pid: u32) { unsafe extern "C" { #[link_name = "kill"] fn libc_kill(pid: i32, sig: i32) -> i32; } unsafe { libc_kill(-(pid as i32), 9); } }
+#[cfg(windows)]
+fn kill_group(pid: u32) { crate::sys::kill_tree_now(pid) }
 
 /// Timeout dưới ~/Documents|Desktop|Downloads gần như luôn là macOS đang chờ cấp quyền thư mục.
 pub fn blocked_hint(cwd: &str) -> String {
@@ -99,7 +103,7 @@ pub fn resolve_db(cwd: &Path, db: Option<&str>) -> Option<PathBuf> {
         .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok()).map(|e| e.path())
 }
 fn sqlite(db: &Path, sql: &str, json_mode: bool) -> Option<String> {
-    let mut c = Command::new("sqlite3"); c.arg("-readonly"); if json_mode { c.arg("-json"); }
+    let mut c = crate::sys::command("sqlite3"); c.arg("-readonly"); if json_mode { c.arg("-json"); }
     // -readonly: DB của bot ĐANG chạy, tuyệt đối không được giữ khoá ghi của nó.
     c.arg(db).arg(sql);
     let (out, ok, _) = run(c, Duration::from_secs(6), false);
@@ -162,6 +166,7 @@ pub fn threads(a: &AgentSpec, limit: usize, offset: usize) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     #[test]
     fn spawn_reaped_khong_de_zombie() {
         let me = std::process::id().to_string();
@@ -190,6 +195,7 @@ mod tests {
         assert_eq!(pretty_title(r#"{"command": "review PR 12", "context": "very lo"#), "review PR 12");
         assert_eq!(to_ms(&json!("1700000000.123")), 1700000000123.0);
     }
+    #[cfg(unix)]
     #[test]
     fn logs_tail_f_bi_cat() {
         let (out, ok, timed) = run_sh("echo hi; exec sleep 30", Path::new("/tmp"), Duration::from_millis(400));

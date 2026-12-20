@@ -1,9 +1,11 @@
 //! Chromium (CEF) thay WKWebView: WebKit rò surface đồ hoạ ~300 MB/giờ lúc stream, chỉ giết WebContent mới nhả.
 //! CEF chạy chung loop với tao (external_message_pump): tao vẫn lo cửa sổ, menu, thông báo; CEF chỉ vẽ một
 //! NSView con. Helper (GPU/Renderer/…) là bin `devhub-helper` trong Contents/Frameworks (bundle-macos.sh).
+//! Windows: browser là HWND con của cửa sổ tao, libcef.dll + helper `devhub-helper.exe` nằm cạnh exe.
 use crate::window::Ui;
 use cef::*;
-use objc2::{msg_send, runtime::{AnyClass, AnyObject, Bool, Sel}, sel};
+#[cfg(target_os = "macos")]
+use objc2::{msg_send, runtime::AnyObject};
 use std::sync::{Arc, Mutex};
 use tao::event_loop::EventLoopProxy;
 
@@ -17,13 +19,24 @@ impl Slot {
     pub fn closed(&self) -> bool { self.0.lock().unwrap().1 }
     /// Cửa sổ DevTools riêng (thay Safari › Develop của WKWebView): soi bộ nhớ, console của trang.
     pub fn devtools(&self) {
-        if let Some(h) = self.get().and_then(|b| b.host()) { h.show_dev_tools(Some(&WindowInfo { runtime_style: RuntimeStyle::ALLOY, ..Default::default() }), None, Some(&BrowserSettings::default()), None); }
+        #[cfg(target_os = "macos")]
+        let wi = WindowInfo { runtime_style: RuntimeStyle::ALLOY, ..Default::default() };
+        #[cfg(windows)]
+        let wi = WindowInfo { runtime_style: RuntimeStyle::ALLOY, ..WindowInfo::default().set_as_popup(sys::HWND(std::ptr::null_mut()), "Dev Hub — Developer Tools") };
+        if let Some(h) = self.get().and_then(|b| b.host()) { h.show_dev_tools(Some(&wi), None, Some(&BrowserSettings::default()), None); }
     }
     pub fn close(&self) { if let Some(h) = self.get().and_then(|b| b.host()) { h.close_browser(1); } }
 }
 
+#[cfg(target_os = "macos")]
 pub struct Cef { _lib: library_loader::LibraryLoader }
+/// Windows link thẳng libcef.dll lúc nạp exe — không có gì để giữ.
+#[cfg(windows)]
+pub struct Cef;
 
+#[cfg(target_os = "macos")]
+mod mac_app {
+use objc2::{msg_send, runtime::{AnyClass, AnyObject, Bool, Sel}, sel};
 // CEF đòi NSApp có CrAppProtocol (isHandlingSendEvent + bọc sendEvent:); NSApp lại là TaoApp của tao ⇒ vá
 // thẳng lên lớp đó lúc chạy thay vì đổi lớp ứng dụng. Chỉ main thread đụng tới nên static là đủ.
 static mut HANDLING: bool = false;
@@ -38,7 +51,7 @@ unsafe extern "C" {
     fn class_replaceMethod(c: *const AnyClass, s: Sel, imp: *const std::ffi::c_void, t: *const std::ffi::c_char) -> *const std::ffi::c_void;
     fn object_getClass(o: *const AnyObject) -> *const AnyClass;
 }
-fn patch_app() {
+pub fn patch_app() {
     unsafe {
         let app: *mut AnyObject = msg_send![objc2::class!(NSApplication), sharedApplication];
         let c = object_getClass(app);
@@ -49,14 +62,28 @@ fn patch_app() {
     }
 }
 
+}
+
 /// None khi chạy ngoài bundle (target/debug/devhub không có Frameworks/) — gọi sau khi tao đã tạo NSApp.
+#[cfg(target_os = "macos")]
 pub fn init(proxy: EventLoopProxy<Ui>, cache: &std::path::Path) -> Option<Cef> {
     let exe = std::env::current_exe().ok()?;
     if !exe.parent()?.join("../Frameworks/Chromium Embedded Framework.framework").exists() { eprintln!("devhub: thiếu Chromium Embedded Framework — chạy từ Dev Hub.app (scripts/bundle-macos.sh)"); return None; }
     let lib = library_loader::LibraryLoader::new(&exe, false);
     if !lib.load() { eprintln!("devhub: không nạp được CEF"); return None; }
     let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
-    patch_app();
+    mac_app::patch_app();
+    start(proxy, cache, None, "Macintosh; Intel Mac OS X 10_15_7").then_some(Cef { _lib: lib })
+}
+/// Helper riêng (`browser_subprocess_path`): exe chính không phải tự rẽ nhánh `execute_process` lúc khởi động.
+#[cfg(windows)]
+pub fn init(proxy: EventLoopProxy<Ui>, cache: &std::path::Path) -> Option<Cef> {
+    let helper = std::env::current_exe().ok()?.with_file_name("devhub-helper.exe");
+    if !helper.is_file() { eprintln!("devhub: thiếu {} — cửa sổ trống, server + điện thoại vẫn chạy", helper.display()); return None; }
+    let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
+    start(proxy, cache, Some(&helper), "Windows NT 10.0; Win64; x64").then_some(Cef)
+}
+fn start(proxy: EventLoopProxy<Ui>, cache: &std::path::Path, helper: Option<&std::path::Path>, platform: &str) -> bool {
     let args = args::Args::new();
     let mut app = DhApp::new(proxy);
     let cache = cache.to_string_lossy().to_string();
@@ -65,15 +92,21 @@ pub fn init(proxy: EventLoopProxy<Ui>, cache: &std::path::Path) -> Option<Cef> {
         // Profile riêng trong data dir: localStorage (tab, nháp, trạng thái cột trái) sống qua các lần mở.
         root_cache_path: CefString::from(cache.as_str()), cache_path: CefString::from(cache.as_str()),
         // bridge.js nhận ra cửa sổ app qua UA để dựng window.ipc (CEF không có kênh ipc sẵn như wry).
-        user_agent: CefString::from("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 DevHubDesk"),
+        user_agent: CefString::from(format!("Mozilla/5.0 ({platform}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 DevHubDesk").as_str()),
         ..Default::default()
     };
-    (initialize(Some(args.as_main_args()), Some(&settings), Some(&mut app), std::ptr::null_mut()) == 1).then_some(Cef { _lib: lib })
+    let mut settings = settings;
+    if let Some(h) = helper { settings.browser_subprocess_path = CefString::from(h.to_string_lossy().as_ref()); }
+    initialize(Some(args.as_main_args()), Some(&settings), Some(&mut app), std::ptr::null_mut()) == 1
 }
 
 /// Browser là view con phủ kín content view của cửa sổ tao, tự co giãn theo cửa sổ.
-pub fn create(view: *mut std::ffi::c_void, w: i32, h: i32, url: &str, origin: String, proxy: EventLoopProxy<Ui>, slot: Slot) -> bool {
+pub fn create(view: sys::cef_window_handle_t, w: i32, h: i32, url: &str, origin: String, proxy: EventLoopProxy<Ui>, slot: Slot) -> bool {
+    #[cfg(target_os = "macos")]
     let wi = WindowInfo { parent_view: view, bounds: Rect { x: 0, y: 0, width: w, height: h }, runtime_style: RuntimeStyle::ALLOY, ..Default::default() };
+    // Windows: không có autoresize như NSView ⇒ window.rs gọi `resize` theo WindowEvent::Resized.
+    #[cfg(windows)]
+    let wi = WindowInfo { runtime_style: RuntimeStyle::ALLOY, ..WindowInfo::default().set_as_child(view, &Rect { x: 0, y: 0, width: w, height: h }) };
     let mut client = DhClient::new(origin, proxy, slot);
     browser_host_create_browser(Some(&wi), Some(&mut client), Some(&CefString::from(url)), Some(&BrowserSettings::default()), None, None) == 1
 }
@@ -82,10 +115,23 @@ pub fn create(view: *mut std::ffi::c_void, w: i32, h: i32, url: &str, origin: St
 /// focus thì SetActive bỏ qua SetTextInputActive(false) vì HasFocus() đã false ⇒ Secure Input bật mãi, macOS chặn mọi
 /// bộ gõ và ép ABC toàn máy tới khi tắt app. Mất key ⇒ trả hết lượt bật của process này. Bộ đếm tính riêng từng
 /// process: gọi dư bị từ chối (-50), không đụng app khác (đo 2026-12-08).
+#[cfg(target_os = "macos")]
 pub fn release_secure_input() {
     #[link(name = "Carbon", kind = "framework")]
     unsafe extern "C" { fn DisableSecureEventInput() -> i32; }
     for _ in 0..16 { if unsafe { DisableSecureEventInput() } != 0 { break } }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn release_secure_input() {}
+
+/// Windows: kéo HWND của browser phủ kín vùng client (pixel vật lý) mỗi khi cửa sổ đổi cỡ.
+#[cfg(windows)]
+pub fn resize(slot: &Slot, w: u32, h: u32) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOZORDER, SWP_NOACTIVATE};
+    let Some(hw) = slot.get().and_then(|b| b.host()).map(|h| h.window_handle()) else { return };
+    if hw.0.is_null() { return; }
+    unsafe { SetWindowPos(hw.0.cast(), std::ptr::null_mut(), 0, 0, w as i32, h as i32, SWP_NOZORDER | SWP_NOACTIVATE); }
 }
 
 /// Đóng browser rồi shutdown CEF — bơm loop tới khi on_before_close báo xong (tối đa ~2 s), không xong thì bỏ
@@ -127,8 +173,9 @@ wrap_life_span_handler! {
         fn on_after_created(&self, browser: Option<&mut Browser>) {
             let Some(b) = browser else { return };
             // NSViewWidthSizable|NSViewHeightSizable: theo cửa sổ khi resize/zoom.
-            let v = b.host().map(|h| h.window_handle()).unwrap_or(std::ptr::null_mut()) as *mut AnyObject;
-            if !v.is_null() { unsafe { let _: () = msg_send![v, setAutoresizingMask: 18usize]; } }
+            #[cfg(target_os = "macos")]
+            { let v = b.host().map(|h| h.window_handle()).unwrap_or(std::ptr::null_mut()) as *mut AnyObject;
+              if !v.is_null() { unsafe { let _: () = msg_send![v, setAutoresizingMask: 18usize]; } } }
             self.slot.0.lock().unwrap().0 = Some(b.clone());
         }
         fn on_before_close(&self, _browser: Option<&mut Browser>) { *self.slot.0.lock().unwrap() = (None, true); }
@@ -139,7 +186,7 @@ wrap_life_span_handler! {
             _s: Option<&mut BrowserSettings>, _e: Option<&mut Option<DictionaryValue>>, _j: Option<&mut i32>) -> i32 {
             let u = url.map(|u| u.to_string()).unwrap_or_default();
             if let Some(m) = u.strip_prefix("devhub-ipc:") {
-                let ev = match m { "quit-now" => Ui::QuitNow, "drag" => Ui::Drag, "zoom" => Ui::Zoom,
+                let ev = match m { "quit-now" => Ui::QuitNow, "quit" => Ui::Quit, "devtools" => Ui::DevTools, "drag" => Ui::Drag, "zoom" => Ui::Zoom,
                     _ => match m.strip_prefix("menu:") { Some(b) => Ui::Menu(b.to_string()), None => return 1 } };
                 let _ = self.proxy.send_event(ev);
             } else { crate::window::open_external(&self.origin, &u); }

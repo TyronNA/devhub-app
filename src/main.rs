@@ -1,3 +1,5 @@
+// Bản release Windows là app GUI: không bật cửa sổ console đi kèm. Log đi vào devhub.log (log_to_file).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod claude;
 mod codex;
 mod config;
@@ -14,14 +16,18 @@ mod sql;
 mod store;
 mod term;
 mod window;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod chromium;
 mod notify;
+mod sys;
 
 use std::net::SocketAddr;
 
 /// App mở từ Finder/Dock chỉ có PATH tối thiểu (`/usr/bin:/bin…`), trong khi `claude` và wrapper cần
 /// node/bun… của shell đăng nhập. Hỏi shell một lần lúc khởi động — PHẢI trước khi có thread nào.
+#[cfg(windows)]
+fn adopt_login_path() {}
+#[cfg(not(windows))]
 fn adopt_login_path() {
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
     if let Ok(o) = std::process::Command::new(&shell).args(["-lc", "printf %s \"$PATH\""]).output() {
@@ -31,18 +37,30 @@ fn adopt_login_path() {
     }
 }
 
+#[cfg(not(windows))]
 unsafe extern "C" { fn dup2(a: i32, b: i32) -> i32; fn isatty(fd: i32) -> i32; }
+// Windows: stderr của Rust hỏi GetStdHandle mỗi lần ghi ⇒ SetStdHandle là đủ chuyển hướng (dup2 của CRT thì không).
+#[cfg(windows)]
+unsafe extern "system" { fn GetStdHandle(n: u32) -> *mut std::ffi::c_void; fn SetStdHandle(n: u32, h: *mut std::ffi::c_void) -> i32; }
+#[cfg(windows)]
+const STD_ERROR_HANDLE: u32 = -12i32 as u32;
 /// Mở từ Finder/launchd thì stderr đi vào hư không: mọi `eprintln!` (lỗi ghi file, login bị từ chối,
 /// panic) mất sạch. Chạy trong terminal thì để nguyên. File > 5 MB thì xoay sang `.1`.
 fn log_to_file(dir: &std::path::Path) {
+    #[cfg(not(windows))]
     if unsafe { isatty(2) } == 1 { return; }
+    // App GUI mở từ Explorer không có stderr (handle null); bản debug là app console ⇒ để in ra terminal.
+    #[cfg(windows)]
+    if !unsafe { GetStdHandle(STD_ERROR_HANDLE) }.is_null() { return; }
     let f = dir.join("devhub.log");
     if std::fs::metadata(&f).map(|m| m.len() > 5 << 20).unwrap_or(false) { let _ = std::fs::rename(&f, dir.join("devhub.log.1")); }
     let _ = std::fs::create_dir_all(dir);
     let Ok(h) = std::fs::OpenOptions::new().create(true).append(true).open(&f) else { return };
-    use std::os::unix::io::IntoRawFd;
-    unsafe { dup2(h.into_raw_fd(), 2); }
-    let when = std::process::Command::new("date").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    #[cfg(not(windows))]
+    { use std::os::unix::io::IntoRawFd; unsafe { dup2(h.into_raw_fd(), 2); } }
+    #[cfg(windows)]
+    { use std::os::windows::io::IntoRawHandle; unsafe { SetStdHandle(STD_ERROR_HANDLE, h.into_raw_handle()); } }
+    let when = if cfg!(windows) { String::new() } else { sys::command("date").output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default() };
     eprintln!("==== devhub {} pid {} — {when}", env!("CARGO_PKG_VERSION"), std::process::id());
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |i| { let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0); eprintln!("devhub: PANIC (unix {t})"); prev(i); }));

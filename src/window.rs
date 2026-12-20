@@ -15,8 +15,7 @@ pub fn open_external(origin: &str, url: &str) {
         if !std::path::Path::new(&path).is_absolute() || !std::path::Path::new(&path).exists() { return; }
         path
     } else if url.starts_with("https://") || url.starts_with("http://") { url.to_string() } else { return };
-    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    let mut c = std::process::Command::new(opener); c.arg(target); let _ = crate::agents::spawn_reaped(c);
+    let _ = crate::agents::spawn_reaped(crate::sys::opener(target));
 }
 
 /// `Pump(ms)`: CEF xin chạy do_message_loop_work sau ms (≤0 = ngay). `Menu(b64)`: menu chuột phải native của trang
@@ -34,16 +33,18 @@ pub fn run(url: String, origin: String, on_focus: impl Fn(bool) + 'static, runni
     let proxy = event_loop.create_proxy();
     crate::notify::init(Box::new(move |k| { let _ = proxy.send_event(Ui::Open(k)); }));
     let p = event_loop.create_proxy(); set_show(Box::new(move || { let _ = p.send_event(Ui::Show); }));
+    // Menu chuột phải native (Ui::Menu) chọn mục ⇒ "ctx:i"; trên macOS còn menu bar (quit/devtools).
+    { let p = event_loop.create_proxy();
+      muda::MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: muda::MenuEvent| { let _ = p.send_event(if e.id == "quit" { Ui::Quit } else if e.id == "devtools" { Ui::DevTools }
+            else if let Some(i) = e.id.0.strip_prefix("ctx:").and_then(|i| i.parse().ok()) { Ui::MenuPick(i) } else { return }); }))); }
     // Phím Cmd+C/V/Z/A đi qua menu Edit (selector copy:/paste:… tới view đang focus), không có menu là mất.
+    // Windows: Chromium tự xử Ctrl+C/V; Ctrl+Q / Ctrl+Shift+I do trang gửi qua ipc (bridge.js) ⇒ không cần menu bar.
     #[cfg(target_os = "macos")]
     let _menu = {
         use muda::{Menu, PredefinedMenuItem as P, Submenu};
         use muda::accelerator::{Accelerator, Code, Modifiers};
         // Không dùng P::quit: `terminate:` thoát thẳng, không hỏi dù còn chat đang chạy.
         let quit = muda::MenuItem::with_id("quit", "Quit Dev Hub", true, Some(Accelerator::new(Modifiers::META, Code::KeyQ)));
-        let p = event_loop.create_proxy();
-        muda::MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: muda::MenuEvent| { let _ = p.send_event(if e.id == "quit" { Ui::Quit } else if e.id == "devtools" { Ui::DevTools }
-            else if let Some(i) = e.id.0.strip_prefix("ctx:").and_then(|i| i.parse().ok()) { Ui::MenuPick(i) } else { return }); })));
         let dev = muda::MenuItem::with_id("devtools", "Developer Tools", true, Some(Accelerator::new(Modifiers::META | Modifiers::ALT, Code::KeyI)));
         let app = Submenu::with_items("Dev Hub", true, &[&P::hide(None), &P::separator(), &quit]).ok();
         let edit = Submenu::with_items("Edit", true, &[&P::undo(None), &P::redo(None), &P::separator(), &P::cut(None), &P::copy(None), &P::paste(None), &P::select_all(None)]).ok();
@@ -54,6 +55,9 @@ pub fn run(url: String, origin: String, on_focus: impl Fn(bool) + 'static, runni
         menu
     };
     let window = WindowBuilder::new().with_title("Dev Hub").with_inner_size(LogicalSize::new(1080.0, 820.0)).with_min_inner_size(LogicalSize::new(380.0, 480.0));
+    // macOS lấy icon từ bundle; Windows thì cửa sổ/taskbar cần icon gắn tay.
+    #[cfg(windows)]
+    let window = window.with_window_icon(app_icon());
     // Thanh tiêu đề trong suốt, trang phủ tới mép trên như VS Code; view của trang nuốt chuột ở vùng đó nên kéo cửa sổ
     // phải đi qua ipc "drag" (bridge.js). Nút đèn dời xuống giữa header của trang.
     #[cfg(target_os = "macos")]
@@ -71,10 +75,18 @@ pub fn run(url: String, origin: String, on_focus: impl Fn(bool) + 'static, runni
     let slot = crate::chromium::Slot::default();
     // CEF sau khi tao đã tạo NSApp (vá lên TaoApp). Thiếu framework thì cửa sổ trống nhưng server + điện thoại vẫn chạy.
     let cef = crate::chromium::init(event_loop.create_proxy(), &crate::config::data_dir().join("devhub").join("cef"));
+    #[cfg(target_os = "macos")]
     if cef.is_some() {
         use tao::platform::macos::WindowExtMacOS;
         let s = window.inner_size().to_logical::<f64>(window.scale_factor());
         if !crate::chromium::create(window.ns_view(), s.width as i32, s.height as i32, &url, origin.clone(), event_loop.create_proxy(), slot.clone()) { eprintln!("devhub: CEF không tạo được browser"); }
+    }
+    // HWND con tính bằng pixel thật (không chia scale như NSView).
+    #[cfg(windows)]
+    if cef.is_some() {
+        use tao::platform::windows::WindowExtWindows;
+        let s = window.inner_size();
+        if !crate::chromium::create(::cef::sys::HWND(window.hwnd() as *mut _), s.width as i32, s.height as i32, &url, origin.clone(), event_loop.create_proxy(), slot.clone()) { eprintln!("devhub: CEF không tạo được browser"); }
     }
     // Đăng ký SAU CEF: initialize() cài handler SIGTERM riêng của Chromium (tắt browser rồi tự kill, bỏ qua on_exit) ⇒
     // trả về mặc định trước, để handler của tokio là cái duy nhất.
@@ -128,6 +140,19 @@ pub fn run(url: String, origin: String, on_focus: impl Fn(bool) + 'static, runni
                 }
                 if !items.is_empty() { unsafe { m.show_context_menu_for_nsview(window.ns_view() as _, None); } }
             }
+            #[cfg(windows)]
+            Event::UserEvent(Ui::Menu(b)) => {
+                use muda::ContextMenu; use tao::platform::windows::WindowExtWindows;
+                let items: Vec<Option<String>> = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(b.trim_end_matches('='))
+                    .ok().and_then(|j| serde_json::from_slice(&j).ok()).unwrap_or_default();
+                let m = muda::Menu::new();
+                for (i, it) in items.iter().enumerate() {
+                    let _ = match it { Some(l) => m.append(&muda::MenuItem::with_id(format!("ctx:{i}"), l, true, None)), None => m.append(&muda::PredefinedMenuItem::separator()) };
+                }
+                if !items.is_empty() { unsafe { m.show_context_menu_for_hwnd(window.hwnd() as _, None); } }
+            }
+            #[cfg(windows)]
+            Event::WindowEvent { event: WindowEvent::Resized(s), .. } => crate::chromium::resize(&slot, s.width, s.height),
             Event::UserEvent(Ui::MenuPick(i)) => slot.eval(&format!("window.devhubMenu&&window.devhubMenu({i})")),
             // Fullscreen: nút đèn ẩn ⇒ trang bỏ lề 94px chừa cho chúng (desktop.css, html.fs). NSWindowStyleMaskFullScreen = 1<<14.
             #[cfg(target_os = "macos")]
@@ -139,6 +164,10 @@ pub fn run(url: String, origin: String, on_focus: impl Fn(bool) + 'static, runni
                 unsafe { let tb: *mut AnyObject = msg_send![w, toolbar]; if !tb.is_null() { let _: () = msg_send![tb, setVisible: !fs]; } }
                 slot.eval(&format!("document.documentElement.classList.toggle('fs',{fs})"));
             }
+            // Windows không có Dock để gọi lại cửa sổ đã ẩn ⇒ × thu xuống taskbar; thoát thật là Ctrl+Q.
+            #[cfg(windows)]
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => { window.set_minimized(true); on_focus(false); }
+            #[cfg(not(windows))]
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => { window.set_visible(false); on_focus(false); }
             // Mọi đường thoát (⌘Q, Dock Quit, logout = `terminate:`) đều đi qua đây: tắt êm ở MỘT chỗ.
             Event::LoopDestroyed => { if let Some(f) = on_exit.take() { f(); } if cef.is_some() { crate::chromium::quit(&slot); } }
@@ -148,4 +177,15 @@ pub fn run(url: String, origin: String, on_focus: impl Fn(bool) + 'static, runni
         if cef.is_some() && pump.is_none() { pump = Some(std::time::Instant::now() + std::time::Duration::from_millis(33)); }
         *flow = if exit { ControlFlow::Exit } else if let Some(t) = pump { ControlFlow::WaitUntil(t) } else { ControlFlow::Wait };
     })
+}
+
+/// Icon cửa sổ/taskbar từ PNG 1024 đã commit (assets/icon-1024.png); hỏng thì để icon mặc định.
+#[cfg(windows)]
+fn app_icon() -> Option<tao::window::Icon> {
+    let mut r = png::Decoder::new(std::io::Cursor::new(&include_bytes!("../assets/icon-1024.png")[..])).read_info().ok()?;
+    let mut buf = vec![0; r.output_buffer_size()?];
+    let info = r.next_frame(&mut buf).ok()?;
+    if info.color_type != png::ColorType::Rgba || info.bit_depth != png::BitDepth::Eight { return None; }
+    buf.truncate(info.buffer_size());
+    tao::window::Icon::from_rgba(buf, info.width, info.height).ok()
 }

@@ -42,7 +42,7 @@ pub fn summarize(b: Branch, mut tracked: Vec<(String, i64, i64)>) -> Value {
 }
 fn git(root: &str, args: &[&str]) -> Option<String> {
     // --no-optional-locks: `git status` mặc định ghi lại .git/index khi stat cũ — poll 5–30 s/lần là ghi SSD đều đặn.
-    let mut c = std::process::Command::new("git"); c.arg("--no-optional-locks").arg("-C").arg(root).args(args);
+    let mut c = crate::sys::command("git"); c.arg("--no-optional-locks").arg("-C").arg(root).args(args);
     // Repo cỡ mộng mất ~0,4 s; 15 s là chỉ để không treo vĩnh viễn khi macOS giữ `open()` chờ quyền.
     let (out, ok, _) = crate::agents::run(c, std::time::Duration::from_secs(15), false);
     ok.then_some(out)

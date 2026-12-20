@@ -403,7 +403,8 @@ fn mime_of(p: &Path) -> Option<&'static str> { let n = p.to_string_lossy().to_lo
 /// để `x.png` symlink sang `~/.ssh/id_rsa` chết ở đây.
 pub fn media_path(roots: &[PathBuf], raw: &str) -> Result<PathBuf, StatusCode> {
     let p = PathBuf::from(raw);
-    if !p.is_absolute() || raw.split('/').any(|c| c == "..") { return Err(StatusCode::FORBIDDEN); }
+    // abs_clean chặn `..` theo cả `\` — Windows coi đó cũng là dấu phân cách.
+    if !p.is_absolute() || !crate::sys::abs_clean(raw) { return Err(StatusCode::FORBIDDEN); }
     let ok = |f: &Path| mime_of(f).is_some() && roots.iter().any(|r| f.starts_with(r));
     if !ok(&p) { return Err(StatusCode::FORBIDDEN); }
     let real = std::fs::canonicalize(&p).map_err(|_| StatusCode::NOT_FOUND)?;
@@ -478,7 +479,7 @@ async fn small(src: &Path, w: u32) -> Option<PathBuf> {
     }
     // Ghi ra tên tạm rồi rename: hai request cùng ảnh không bao giờ đọc phải file đang ghi dở.
     let tmp = dir.join(format!("{key}.{}.tmp.jpg", rand::random::<u32>()));
-    let ok = tokio::process::Command::new("/usr/bin/sips").args(["-s", "format", "jpeg", "-s", "formatOptions", "70", "-Z", &w.to_string()]).arg(src).arg("--out").arg(&tmp)
+    let ok = crate::sys::tokio_command("/usr/bin/sips").args(["-s", "format", "jpeg", "-s", "formatOptions", "70", "-Z", &w.to_string()]).arg(src).arg("--out").arg(&tmp)
         .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().await.map(|s| s.success()).unwrap_or(false);
     let small_enough = ok && tokio::fs::metadata(&tmp).await.map(|m| m.len() < meta.len()).unwrap_or(false);
     if !small_enough { let _ = tokio::fs::remove_file(&tmp).await; return None; }
@@ -492,7 +493,7 @@ async fn small(src: &Path, w: u32) -> Option<PathBuf> {
 async fn text_file(State(st): State<Arc<AppState>>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
     if !st.authed(&h) { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad or missing token."); }
     let Some(raw) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(q.get("p").map(|s| s.trim_end_matches('=')).unwrap_or("")).ok().and_then(|b| String::from_utf8(b).ok()) else { return text(StatusCode::BAD_REQUEST, "bad path") };
-    if !raw.starts_with('/') || raw.split('/').any(|c| c == "..") { return text(StatusCode::FORBIDDEN, "absolute paths only"); }
+    if !crate::sys::abs_clean(&raw) { return text(StatusCode::FORBIDDEN, "absolute paths only"); }
     let Some(v) = ask(&st, |reply| Cmd::Sessions { limit: 1, per_project: 0, reply }).await else { return text(StatusCode::SERVICE_UNAVAILABLE, "hub down") };
     let roots: Vec<PathBuf> = v["projects"].as_array().map(|a| a.iter().filter_map(|p| p["rootPath"].as_str()).filter_map(|r| std::fs::canonicalize(r).ok()).collect()).unwrap_or_default();
     let Ok(real) = std::fs::canonicalize(&raw) else { return text(StatusCode::NOT_FOUND, "gone") };
@@ -523,6 +524,8 @@ mod tests {
     use super::*;
     #[test]
     fn passcode() { assert!(passcode_ok("1234")); assert!(!passcode_ok("230")); assert!(passcode_ok("abcdefgh")); assert!(!passcode_ok("abc defgh")); }
+    // Tạo symlink trên Windows cần quyền Developer Mode ⇒ test này chỉ chạy trên Unix.
+    #[cfg(unix)]
     #[test]
     fn media_chan_duoi_va_symlink() {
         let d = std::env::temp_dir().join(format!("dh-test-{}", std::process::id())); std::fs::create_dir_all(&d).unwrap();

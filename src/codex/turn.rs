@@ -28,7 +28,7 @@ pub fn writable_roots(input: &[String]) -> Vec<String> {
 }
 
 pub(super) fn command(cfg: &CodexConfig, home: &Path, args: &[String], cwd: &str) -> tokio::process::Command {
-    let mut c = tokio::process::Command::new(crate::config::expand_home(&cfg.executable));
+    let mut c = crate::sys::tokio_command(crate::config::expand_home(&cfg.executable));
     c.args(args).current_dir(cwd).env("CODEX_HOME", home).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     c
 }

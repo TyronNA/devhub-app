@@ -4,7 +4,7 @@
 use crate::config::expand_home;
 use std::path::{Path, PathBuf};
 
-fn real(p: &Path) -> PathBuf { std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()) }
+fn real(p: &Path) -> PathBuf { crate::sys::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()) }
 fn under(p: &Path, root: &Path) -> bool { p == root || p.starts_with(root) }
 
 pub fn read_alt_roots(file: &str) -> Vec<PathBuf> {

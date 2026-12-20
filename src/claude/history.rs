@@ -11,9 +11,10 @@ pub fn claude_root() -> PathBuf {
     std::env::var("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|_| crate::config::home().join(".claude"))
 }
 
-/// Khoá so sánh đường dẫn: macOS không phân biệt hoa thường.
+/// Khoá so sánh đường dẫn: macOS/Windows không phân biệt hoa thường; Windows coi `\` và `/` như nhau.
 pub fn path_key(p: &str) -> String {
-    let v = p.trim_end_matches('/').to_string();
+    let v = if cfg!(windows) { p.replace('\\', "/") } else { p.to_string() };
+    let v = v.trim_end_matches('/').to_string();
     let v = if v.is_empty() { "/".into() } else { v };
     if cfg!(target_os = "macos") || cfg!(windows) { v.to_lowercase() } else { v }
 }

@@ -104,24 +104,29 @@ impl Config {
     }
 }
 
-pub fn home() -> PathBuf { PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into())) }
+pub fn home() -> PathBuf { crate::sys::home() }
 pub fn expand_home(p: &str) -> PathBuf {
     if p == "~" { home() } else if let Some(rest) = p.strip_prefix("~/") { home().join(rest) } else { PathBuf::from(p) }
 }
 
+fn appdata() -> PathBuf { std::env::var("APPDATA").map(PathBuf::from).unwrap_or_else(|_| home().join(r"AppData\Roaming")) }
+
 pub fn data_dir() -> PathBuf {
     if let Ok(d) = std::env::var("DEVHUB_DATA_DIR") { return PathBuf::from(d); }
     if cfg!(target_os = "macos") { home().join("Library/Application Support/devhub") }
+    else if cfg!(windows) { appdata().join("devhub") }
     else { std::env::var("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|_| home().join(".local/share")).join("devhub") }
 }
 
 /// globalStorage của extension cũ — nguồn import workspaces/sessions lần đầu.
 pub fn vscode_storage() -> PathBuf {
     if cfg!(target_os = "macos") { home().join("Library/Application Support/Code/User/globalStorage/local-devhub.dev-hub-claude-codex") }
+    else if cfg!(windows) { appdata().join(r"Code\User\globalStorage\local-devhub.dev-hub-claude-codex") }
     else { home().join(".config/Code/User/globalStorage/local-devhub.dev-hub-claude-codex") }
 }
 fn vscode_settings() -> PathBuf {
     if cfg!(target_os = "macos") { home().join("Library/Application Support/Code/User/settings.json") }
+    else if cfg!(windows) { appdata().join(r"Code\User\settings.json") }
     else { home().join(".config/Code/User/settings.json") }
 }
 

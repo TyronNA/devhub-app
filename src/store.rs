@@ -255,11 +255,11 @@ pub fn merge_usage(prev: Option<&Value>, next: &Value) -> Value {
 /// Như `ProjectResolver`: thư mục con của repo thì gắn vào gốc git, không thì giữ nguyên thư mục.
 pub fn resolve_project(input: &str) -> Result<(String, String, Option<String>), String> {
     let p = crate::config::expand_home(input);
-    let real = std::fs::canonicalize(&p).map_err(|_| format!("Folder does not exist: {input}"))?;
+    let real = crate::sys::canonicalize(&p).map_err(|_| format!("Folder does not exist: {input}"))?;
     if !real.is_dir() { return Err(format!("Not a folder: {input}")); }
-    let git = std::process::Command::new("git").arg("-C").arg(&real).args(["rev-parse", "--show-toplevel"]).stderr(std::process::Stdio::null()).output().ok()
+    let git = crate::sys::command("git").arg("-C").arg(&real).args(["rev-parse", "--show-toplevel"]).stderr(std::process::Stdio::null()).output().ok()
         .filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| !s.is_empty())
-        .and_then(|g| std::fs::canonicalize(g).ok());
+        .and_then(|g| crate::sys::canonicalize(g).ok());
     let root = git.clone().unwrap_or(real);
     let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| root.to_string_lossy().into_owned());
     Ok((name, root.to_string_lossy().into_owned(), git.map(|g| g.to_string_lossy().into_owned())))

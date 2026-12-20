@@ -36,7 +36,7 @@ pub fn models(home: &Path) -> Vec<Model> {
 }
 /// Chạy `codex debug models` (chặn, tối đa 8 s); lệnh hỏng thì giữ nguyên cache.
 pub fn refresh(executable: &Path, home: &Path) {
-    let child = std::process::Command::new(executable).args(["debug", "models"]).env("CODEX_HOME", home)
+    let child = crate::sys::command(executable).args(["debug", "models"]).env("CODEX_HOME", home)
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn();
     let Ok(mut child) = child else { return };
     let deadline = Instant::now() + Duration::from_secs(8);

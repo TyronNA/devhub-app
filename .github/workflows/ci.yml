@@ -1,11 +1,12 @@
 name: CI
 on:
   push:
-    branches: [main]
+    branches: [main, windows-port]
   pull_request:
+  workflow_dispatch:
 jobs:
   test:
-    # Chỉ macOS arm64: crate cef chỉ là dependency trên macOS và .cef chỉ có bản arm64.
+    # macOS arm64: bộ e2e đầy đủ (run.js dùng sh/symlink/sqlite3).
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -26,3 +27,30 @@ jobs:
       - run: cargo build
       - run: cargo test
       - run: node tests/e2e/run.js target/debug/devhub
+  windows:
+    # Windows x64: build (cef-dll-sys dựng libcef_dll_wrapper bằng CMake + MSVC), unit test, smoke e2e các đường
+    # riêng của Windows, rồi đóng gói zip để tải về thử (Actions › run › Artifacts).
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            .cef
+            target
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-cargo-
+      - run: cargo build --bins
+      - run: cargo test
+      - run: node tests/e2e/smoke-windows.js target\debug\devhub.exe
+      - run: powershell -File scripts\bundle-windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DevHub-windows-x64
+          path: dist/DevHub-*-windows-x64.zip

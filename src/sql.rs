@@ -33,7 +33,7 @@ pub async fn run(c: &SqlConfig, env: &str, sql: &str) -> Value {
     if sql.is_empty() { return json!({"ok": false, "error": "empty query"}); }
     let argv: Vec<String> = c.command.iter().map(|a| a.replace("{env}", env).replace("{sql}", &sql)).collect();
     let t0 = Instant::now();
-    let mut cmd = tokio::process::Command::new(&argv[0]);
+    let mut cmd = crate::sys::tokio_command(&argv[0]);
     cmd.args(&argv[1..]).stdin(std::process::Stdio::null()).kill_on_drop(true);
     let secs = if c.timeout == 0 { 90 } else { c.timeout };
     let out = match tokio::time::timeout(Duration::from_secs(secs), cmd.output()).await {

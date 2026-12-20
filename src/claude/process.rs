@@ -90,8 +90,9 @@ pub fn insights_from_usage(resp: &Value, now: f64) -> Option<Value> {
 }
 
 /// Con cháu theo ppid. Không dùng process group: CLI chạy mỗi lệnh Bash trong group RIÊNG.
+#[cfg(not(windows))]
 fn descendants(root: u32) -> Vec<u32> {
-    let Ok(o) = std::process::Command::new("ps").args(["-axo", "pid=,ppid="]).output() else { return vec![] };
+    let Ok(o) = crate::sys::command("ps").args(["-axo", "pid=,ppid="]).output() else { return vec![] };
     let mut kids: std::collections::HashMap<u32, Vec<u32>> = Default::default();
     for l in String::from_utf8_lossy(&o.stdout).lines() {
         let mut it = l.split_whitespace();
@@ -101,11 +102,13 @@ fn descendants(root: u32) -> Vec<u32> {
     while let Some(p) = st.pop() { for &c in kids.get(&p).map(|v| v.as_slice()).unwrap_or(&[]) { if c != p && !out.contains(&c) { out.push(c); st.push(c); } } }
     out
 }
-fn signal(pids: &[u32], sig: &str) {
-    if pids.is_empty() { return; }
-    let _ = std::process::Command::new("kill").arg(format!("-{sig}")).args(pids.iter().map(|p| p.to_string())).stderr(Stdio::null()).status();
-}
+#[cfg(not(windows))]
+fn signal(pids: &[u32], sig: &str) { let _ = crate::sys::signal(pids, sig); }
+/// Windows: không có TERM cho process console ⇒ taskkill /T /F cả cây một lần.
+#[cfg(windows)]
+pub async fn kill_tree(pid: u32) { let _ = tokio::task::spawn_blocking(move || crate::sys::kill_tree_now(pid)).await; }
 /// Chụp cây con TRƯỚC khi bố chết — bố chết rồi thì cháu về launchd, không lần ra nữa.
+#[cfg(not(windows))]
 pub async fn kill_tree(pid: u32) {
     let kids = tokio::task::spawn_blocking(move || descendants(pid)).await.unwrap_or_default();
     signal(&[pid], "TERM"); signal(&kids.iter().rev().copied().collect::<Vec<_>>(), "TERM");
@@ -125,7 +128,8 @@ fn parse_version(s: &str) -> Option<[u64; 3]> {
 /// Đường dẫn thật của executable (tên trần thì dò PATH — PATH của app đã nạp từ login shell, main.rs).
 fn resolve_exe(exe: &str) -> Option<std::path::PathBuf> {
     let p = crate::config::expand_home(exe);
-    let found = if p.components().count() > 1 { Some(p) } else { std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(&p)).find(|c| c.is_file()) };
+    // Tên trần không thấy trong PATH thì thôi — không được rơi về file trùng tên ở cwd của app.
+    let found = if p.components().count() > 1 { Some(p) } else { Some(crate::sys::resolve(p.as_os_str())).filter(|c| c.components().count() > 1 && c.is_file()) };
     found.and_then(|f| std::fs::canonicalize(f).ok())
 }
 
@@ -142,7 +146,7 @@ fn allows_account_switch(exe: &str) -> bool {
 
 /// stdin null + hạn 5s: wrapper/CLI lạ có thể chờ stdin hoặc treo, không được kẹt hub.
 fn probe_version(path: &std::path::Path) -> Option<[u64; 3]> {
-    let mut c = std::process::Command::new(path).arg("--version").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut c = crate::sys::command(path).arg("--version").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while c.try_wait().ok()?.is_none() { if std::time::Instant::now() > until { let _ = c.kill(); let _ = c.wait(); return None; } std::thread::sleep(std::time::Duration::from_millis(10)); }
     let mut out = String::new(); std::io::Read::read_to_string(&mut c.stdout.take()?, &mut out).ok()?;
@@ -171,7 +175,7 @@ impl ClaudeProc {
         if !cfg.append_system_prompt.is_empty() { args.extend(["--append-system-prompt".into(), cfg.append_system_prompt.clone(), "--system-prompt-snapshot".into(), "on".into()]); }
         if !cfg.auto_compact.is_empty() { args.extend(["--autocompact".into(), cfg.auto_compact.clone()]); }
         if cfg.mcp == "strict" { args.push("--strict-mcp-config".into()); }
-        let mut cmd = tokio::process::Command::new(crate::config::expand_home(&cfg.executable));
+        let mut cmd = crate::sys::tokio_command(crate::config::expand_home(&cfg.executable));
         cmd.args(&args).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         // CLI tự tắt Artifact khi thấy chạy dưới SDK; biến này là đường opt-in ngược lại.
         if cfg.artifacts { cmd.env("CLAUDE_CODE_ARTIFACT", "1"); }

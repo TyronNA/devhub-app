@@ -127,6 +127,12 @@ INSTALL=1 scripts/bundle-macos.sh  # …and copy into ~/Applications
 scripts/launch-agent.sh install    # LaunchAgent: start at login, relaunch after a crash
 ```
 
+**Windows x64 (experimental, built and smoke-tested in CI only, not yet run on a real machine):**
+`powershell -File scripts\bundle-windows.ps1` → `dist\DevHub\` + zip (devhub.exe, devhub-helper.exe and the CEF
+runtime side by side); `scripts\autostart-windows.ps1 install` starts it at login. × minimises to the taskbar,
+Ctrl+Q quits. Commands and the terminal use PowerShell; the ports panel cannot group by project (no per-process
+cwd on Windows); no system notifications yet. Platform differences live in `src/sys.rs`.
+
 The window app stays up when its window closes: × / ⌘W only hide it (the Dock icon brings it
 back), so the phone and running turns keep going. ⌘Q quits, asking first if a chat is running;
 every exit path writes the store and stops the CLIs. A clean ⌘Q exits 0 and launchd leaves it
@@ -176,12 +182,14 @@ src/imgsize.rs   image width/height from the file header, so the web can reserve
 src/sql.rs       read-only SQL pane: config `sql.command` = argv printing TSV (`{env}`/`{sql}` spliced, no shell); hidden when unset
 src/term.rs      terminal panel: login shell on a PTY, WebSocket /api/term/ws, scrollback kept across page reloads
 src/totp.rs      2FA codes (RFC 6238); secrets in devhub/totp.json, 0600, never sent to a client
+src/sys.rs       platform shims: spawning without console windows (Windows PATHEXT), shells, opener, process-tree kill
 src/cli.rs       claude/codex version drift vs the npm registry (the app's only Internet call)
 web/             chat.js / chat.css forked from the extension (desktop keys, memory fixes); bridge.js fakes the
                  VS Code API over SSE/POST + app-only drawer actions; mobile.css / desktop.css per form factor;
                  vendor/xterm = xterm.js 6.0.0 (one patched line, see server.rs), loaded only when the terminal opens
-tests/e2e/       real binary + fake CLI over HTTP: `node tests/e2e/run.js target/debug/devhub`
-scripts/         bundle-macos.sh, launch-agent.sh, restart-app.sh (relaunch after a release), make-icon.py; soak*.js = host and page soak over a copy of
+tests/e2e/       real binary + fake CLI over HTTP: `node tests/e2e/run.js target/debug/devhub`; smoke-windows.js = Windows-only paths
+scripts/         bundle-macos.sh, launch-agent.sh, restart-app.sh (relaunch after a release), make-icon.py; bundle-windows.ps1,
+                 autostart-windows.ps1; soak*.js = host and page soak over a copy of
                  real data: RSS, heap, DOM, broken images; demo.js + demo-claude.js = sample data + scripted fake CLI
 docs/cards/      build.js renders the README cards (light + dark PNG) into docs/images/ with headless Chrome
 ```

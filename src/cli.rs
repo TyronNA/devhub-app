@@ -22,12 +22,12 @@ pub fn compare(a: &str, b: &str) -> std::cmp::Ordering {
     x.cmp(&y).then_with(|| match (xp.is_empty(), yp.is_empty()) { (true, true) => std::cmp::Ordering::Equal, (true, false) => std::cmp::Ordering::Greater, (false, true) => std::cmp::Ordering::Less, _ => xp.cmp(&yp) })
 }
 fn installed(exe: &str) -> Option<String> {
-    let mut c = std::process::Command::new(crate::config::expand_home(exe)); c.arg("--version");
+    let mut c = crate::sys::command(crate::config::expand_home(exe)); c.arg("--version");
     let (out, ok, _) = crate::agents::run(c, Duration::from_secs(5), false);
     ok.then(|| parse_version(&out)).flatten()
 }
 fn latest(pkg: &str) -> Option<String> {
-    let mut c = std::process::Command::new("curl");
+    let mut c = crate::sys::command("curl");
     c.args(["-sfL", "-m", "5", "-H", "accept: application/vnd.npm.install-v1+json, application/json", &format!("https://registry.npmjs.org/{}/latest", pkg.replace('/', "%2F"))]);
     let (out, ok, _) = crate::agents::run(c, Duration::from_secs(8), false);
     ok.then(|| serde_json::from_str::<Value>(&out).ok()?["version"].as_str().map(String::from)).flatten()
