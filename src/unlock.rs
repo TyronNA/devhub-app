@@ -63,7 +63,8 @@ mod mac {
         // 🔴 Chốt an toàn: máy đang mở mà gõ mật khẩu + Enter là mật khẩu rơi vào app đang ở trước.
         match locked() { Some(true) => {}, Some(false) => return Ok("Screen is not locked — nothing typed.".into()), None => return Err("No GUI session.".into()) }
         // Màn đang tắt thì khung đen và phím rơi ⇒ báo "có người dùng" để bật màn trước.
-        let _ = crate::sys::command("/usr/bin/caffeinate").args(["-u", "-t", "5"]).spawn();
+        let mut wake = crate::sys::command("/usr/bin/caffeinate"); wake.args(["-u", "-t", "5"]);
+        let _ = crate::agents::spawn_reaped(wake);
         std::thread::sleep(Duration::from_millis(2500));
         let user = std::env::var("USER").map_err(|_| "USER not set.")?;
         let pw = keychain(&user)?;
