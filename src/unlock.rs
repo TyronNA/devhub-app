@@ -133,7 +133,10 @@ mod mac {
         let bpp = login(s, user, pw)?;
         if locked() != Some(true) { return Ok("Screen unlocked meanwhile — nothing typed.".into()) }
         frame(s, bpp)?;
-        key(s, 0xffe1)?; std::thread::sleep(Duration::from_millis(1200)); // Shift: đánh thức, hiện ô mật khẩu
+        // Shift: đánh thức, hiện ô mật khẩu. 🔴 screensharingd bỏ mọi phím NHẤN trong 2 s sau khi màn bật/đổi trạng thái
+        // (log "ignore key event"; mốc đặt lại lúc "set curent mouse"): chờ 1,2 s từng làm rơi trọn mật khẩu.
+        key(s, 0xffe1)?; std::thread::sleep(Duration::from_millis(3500));
+        if locked() != Some(true) { return Ok("Screen unlocked meanwhile — nothing typed.".into()) }
         for c in pw.chars() { key(s, super::keysym(c).ok_or("Password has a control character.")?)?; }
         key(s, 0xff0d)?;
         for _ in 0..20 { std::thread::sleep(Duration::from_millis(500)); if locked() == Some(false) { return Ok("Mac unlocked.".into()) } }
