@@ -70,7 +70,23 @@ mod mac {
         let mut s = connect()?;
         let r = session(&mut s, &user, &pw);
         drop(pw);
+        if r.is_ok() && locked() == Some(false) { std::thread::spawn(move || hold(s)); }
         r
+    }
+
+    /// 🔴 Ngắt viewer là ScreensharingAgent gọi SACLockScreenImmediate: máy vừa mở đã khoá lại sau <1 s. Giữ kết nối tới khi
+    /// máy tự khoá (hết giờ/⌃⌘Q) rồi mới đóng; đọc bỏ những gì server gửi để ống không đầy.
+    fn hold(mut s: TcpStream) {
+        s.set_read_timeout(Some(Duration::from_secs(2))).ok();
+        let mut b = [0u8; 4096];
+        while locked() == Some(false) {
+            match s.read(&mut b) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted) => {}
+                Err(_) => break,
+            }
+        }
     }
 
     fn keychain(user: &str) -> Result<String, String> {
