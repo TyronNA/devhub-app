@@ -794,6 +794,9 @@ impl Hub {
         }
         let decision = if allow {
             match answers { Some(a) => { let mut inp = if p.input.is_object() { p.input.clone() } else { json!({}) }; inp["answers"] = a; json!({"behavior":"allow","updatedInput":inp}) }, None => json!({"behavior":"allow"}) }
+        } else if expired {
+            // Agent đọc "Denied" là người dùng từ chối rồi bỏ việc; hết giờ chỉ là không ai ở máy.
+            json!({"behavior":"deny","message":"Dev Hub: the approval request timed out with no answer. The user did not reject it; the command did not run."})
         } else { json!({"behavior":"deny","message":"Denied in Dev Hub"}) };
         if let Some(proc) = self.procs.get(&p.sid) { proc.respond(id, decision); }
     }
