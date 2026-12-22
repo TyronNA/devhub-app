@@ -215,6 +215,10 @@ In daily use on macOS; the VS Code extension it replaces is retired on this mach
   SQL pane when `sql` is set in `config.json`.
   Desktop: ⌃` / `>_` opens a terminal panel under the chat (shells live on when it is hidden). Phone: `>_` runs a
   pasted command (one-shot, no PTY/stdin, 5 min cap) in the open project's root with the login shell.
+- **Unlock Mac** (phone → drawer → ⚙, macOS only): types the login password into the lock screen through the Mac's own
+  Screen Sharing. Needs Screen Sharing turned on in System Settings (not with `launchctl`) and the login password in the
+  Keychain (service `devhub-agent-sudo`, account = your user name); the password is never logged or sent to a client.
+  Takes 5–15 s. Anyone who has the passcode can then unlock the Mac, so skip the Keychain item if you don't want that.
 - **Phone:** the same page with a swipe drawer and a flat list, used daily as a Home Screen PWA on
   the owner's iPhone. Only the PWA composer gap (24px) was tuned on the device; the rest of the
   layout was checked in an emulated iPhone viewport.
