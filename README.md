@@ -181,6 +181,7 @@ src/vpn.rs       VPN up/down with an OTP spliced into the configured command
 src/imgsize.rs   image width/height from the file header, so the web can reserve space before a lazy load
 src/sql.rs       read-only SQL pane: config `sql.command` = argv printing TSV (`{env}`/`{sql}` spliced, no shell); hidden when unset
 src/term.rs      terminal panel: login shell on a PTY, WebSocket /api/term/ws, scrollback kept across page reloads
+src/unlock.rs    "Unlock Mac" from the phone: types the login password into the lock screen over local Screen Sharing
 src/totp.rs      2FA codes (RFC 6238); secrets in devhub/totp.json, 0600, never sent to a client
 src/sys.rs       platform shims: spawning without console windows (Windows PATHEXT), shells, opener, process-tree kill
 src/cli.rs       claude/codex version drift vs the npm registry (the app's only Internet call)
