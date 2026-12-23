@@ -13,10 +13,10 @@ labels: bug
 
 **Environment**
 - Dev Hub version (or commit):
-- macOS version and chip:
+- macOS version and chip, or Windows version:
 - `claude --version` / `codex --version`:
 - Window or phone (which browser):
 
 **Log**
-`~/Library/Application Support/devhub/devhub/devhub.log` — paste the lines around the problem and remove
+macOS: `~/Library/Application Support/devhub/devhub/devhub.log`; Windows: `%APPDATA%\devhub\devhub\devhub.log` — paste the lines around the problem and remove
 anything private (paths, project names, tokens).

@@ -14,7 +14,8 @@ Thanks for taking a look. Bug reports, small fixes and well-scoped features are 
 ## Set up
 
 You need macOS on Apple silicon, a recent stable Rust, Node 18+ (for the tests and demo only) and `sqlite3`
-(ships with macOS).
+(ships with macOS). Windows x64 builds too, with the MSVC build tools and CMake: `scripts\bundle-windows.ps1`.
+Nobody has run that window on a real desktop yet, so reports from one are especially useful.
 
 ```bash
 git clone https://github.com/TyronNA/devhub-app && cd devhub-app
@@ -45,7 +46,8 @@ cargo build && cargo test                     # unit tests in src/**
 node tests/e2e/run.js target/debug/devhub     # real binary + fake claude/codex over HTTP
 ```
 
-Both must pass; CI runs the same on macOS. If you change the UI, attach a screenshot from
+Both must pass; CI runs the same on macOS, and on Windows the unit tests plus `tests/e2e/smoke-windows.js`
+against the bundled app. If you change the UI, attach a screenshot from
 `node scripts/demo.js` (desktop width, and a phone viewport if the layout differs).
 
 ## Things that bite

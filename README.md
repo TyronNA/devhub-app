@@ -5,6 +5,7 @@
 [![CI](https://github.com/TyronNA/devhub-app/actions/workflows/ci.yml/badge.svg)](https://github.com/TyronNA/devhub-app/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/TyronNA/devhub-app?include_prereleases)](https://github.com/TyronNA/devhub-app/releases)
 ![macOS](https://img.shields.io/badge/macOS-Apple%20silicon-111111?logo=apple)
+![Windows](https://img.shields.io/badge/Windows-x64%20experimental-0078D4)
 ![Rust](https://img.shields.io/badge/Rust-2024-dea584?logo=rust)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
@@ -26,8 +27,19 @@
   <img src="docs/images/card-start-light.png" alt="Four steps: download the zip from Releases or build it with scripts/bundle-macos.sh; drag Dev Hub.app into Applications and open it with right-click, Open; sign in with claude auth login (Codex optional); then add a project from the folder button and start a chat.">
 </picture>
 
-Needs macOS on Apple silicon and the [Claude Code CLI](https://claude.com/claude-code) signed in with a
-plan that includes Claude Code. The [Codex CLI](https://developers.openai.com/codex/cli) is optional.
+Needs the [Claude Code CLI](https://claude.com/claude-code) signed in with a plan that includes Claude Code.
+The [Codex CLI](https://developers.openai.com/codex/cli) is optional.
+
+| | macOS, Apple silicon | Windows 10/11 x64 (experimental) |
+|---|---|---|
+| State | in daily use | built and smoke-tested in CI only; the window has not been run on a real desktop yet |
+| Install | drag **Dev Hub.app** into Applications, right-click → **Open** once | unzip anywhere, run `DevHub\devhub.exe`; not signed, so SmartScreen warns |
+| Start at login | `scripts/launch-agent.sh install`, relaunches after a crash | `scripts\autostart-windows.ps1 install <path to devhub.exe>`, no relaunch |
+| Close / quit | × hides it, the Dock icon brings it back; ⌘Q quits | × minimises to the taskbar; Ctrl+Q quits |
+| `config.json` | `~/Library/Application Support/devhub/` | `%APPDATA%\devhub\` |
+| Log | `devhub/devhub.log` in that folder | `devhub\devhub.log` in that folder |
+| Commands, terminal | your login shell | PowerShell |
+| Missing | | notifications, Unlock Mac, ports grouped by project |
 
 <details>
 <summary>macOS says the app "cannot be opened" or "is damaged"?</summary>
@@ -72,8 +84,6 @@ by side (port 39643 here, 39642 there); nothing syncs after that first copy.
   &nbsp;&nbsp;
   <img src="docs/images/mobile-history.png" width="240" alt="Phone: the history drawer across projects">
 </p>
-
-`config.json` lives in `~/Library/Application Support/devhub/` (macOS) or `~/.local/share/devhub/` (Linux).
 
 ## Permissions: read this
 
@@ -127,13 +137,10 @@ INSTALL=1 scripts/bundle-macos.sh  # …and copy into ~/Applications
 scripts/launch-agent.sh install    # LaunchAgent: start at login, relaunch after a crash
 ```
 
-**Windows x64 (experimental, built and smoke-tested in CI only, not yet run on a real machine):**
-`powershell -File scripts\bundle-windows.ps1` → `dist\DevHub\` + zip (devhub.exe, devhub-helper.exe and the CEF
-runtime side by side); `scripts\autostart-windows.ps1 install` starts it at login. × minimises to the taskbar,
-Ctrl+Q quits. Commands and the terminal use PowerShell; the ports panel cannot group by project (no per-process
-cwd on Windows); no system notifications yet. Platform differences live in `src/sys.rs`.
+On Windows x64, `powershell -File scripts\bundle-windows.ps1` → `dist\DevHub\` + zip (devhub.exe, devhub-helper.exe
+and the CEF runtime side by side). Most platform differences live in `src/sys.rs`.
 
-The window app stays up when its window closes: × / ⌘W only hide it (the Dock icon brings it
+On macOS the app stays up when its window closes: × / ⌘W only hide it (the Dock icon brings it
 back), so the phone and running turns keep going. ⌘Q quits, asking first if a chat is running;
 every exit path writes the store and stops the CLIs. A clean ⌘Q exits 0 and launchd leaves it
 alone; a crash or a panic in the hub (exit 70) is relaunched. Opening a second copy while one is
@@ -148,7 +155,7 @@ The release profile is LTO + one codegen unit + stripped: a 4.7 MB binary (2026-
 The icon is drawn by `scripts/make-icon.py` (Pillow) and committed as `assets/AppIcon.icns`, so
 bundling needs no Python.
 
-Data lives in `~/Library/Application Support/devhub` (macOS) or `~/.local/share/devhub` (Linux).
+Data lives in the `config.json` folder above (Linux, server only: `~/.local/share/devhub`).
 On first run it imports `devHub.*` settings plus `workspaces.json`/`sessions.json` from the old
 VS Code extension — copied, never shared, so both can run side by side (port 39643 vs 39642).
 There is no sync after that: chats are re-discovered from the CLIs' own transcripts every 60 s,
@@ -175,12 +182,12 @@ src/chromium.rs  CEF: init + message pump on tao's loop, NSApp patched for CrApp
 src/bin/devhub-helper.rs  Chromium child processes (GPU, renderer, network) — copied into the 4 helper apps
 src/notify.rs    system notifications as Dev Hub itself; clicking one opens that chat
 src/git.rs       git chip: dirty files vs HEAD, ahead/behind upstream
-src/ports.rs     listening TCP ports grouped by project (lsof)
+src/ports.rs     listening TCP ports grouped by project (lsof; netstat on Windows, one flat group)
 src/agents.rs    long-running bots: make status/start/stop/logs + threads from the bot's SQLite
 src/vpn.rs       VPN up/down with an OTP spliced into the configured command
 src/imgsize.rs   image width/height from the file header, so the web can reserve space before a lazy load
 src/sql.rs       read-only SQL pane: config `sql.command` = argv printing TSV (`{env}`/`{sql}` spliced, no shell); hidden when unset
-src/term.rs      terminal panel: login shell on a PTY, WebSocket /api/term/ws, scrollback kept across page reloads
+src/term.rs      terminal panel: login shell (Windows: PowerShell) on a PTY, WebSocket /api/term/ws, scrollback kept across page reloads
 src/unlock.rs    "Unlock Mac" from the phone: types the login password into the lock screen over local Screen Sharing
 src/totp.rs      2FA codes (RFC 6238); secrets in devhub/totp.json, 0600, never sent to a client
 src/sys.rs       platform shims: spawning without console windows (Windows PATHEXT), shells, opener, process-tree kill

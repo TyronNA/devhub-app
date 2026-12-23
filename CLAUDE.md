@@ -30,6 +30,8 @@ DEBUG=1 scripts/bundle-macos.sh               # try the window: target/debug/dev
 - Unlock Mac (`src/unlock.rs`): screensharingd drops key presses for 2 s after the screen wakes, and closing the
   viewer connection locks the Mac again at once ⇒ keep the 3.5 s wait and `hold()`. A live test needs a locked screen.
 - A Claude permission request must always be answered (deny on close/timeout) — the CLI blocks on it.
+- Windows x64 is built and smoke-tested only by CI: never claim its window works. New platform forks go in `src/sys.rs`,
+  and the Mac/Windows table in `README.md` (Get started) is the one place that lists the differences.
 - Other agent sessions share this working tree: re-check `git status` before committing.
 
 ## Conventions
