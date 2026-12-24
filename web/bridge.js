@@ -639,7 +639,8 @@
     if(opts.onClick)r.onclick=opts.onClick;
     if(opts.onMenu){r.oncontextmenu=function(ev){ev.preventDefault();opts.onMenu();};
       var m=document.createElement('button'); m.className='tree-more'; m.textContent='\u22EF'; m.title='Actions';
-      m.onclick=function(ev){ev.stopPropagation();opts.onMenu();}; r.appendChild(m);}
+      // Có giờ thì ⋯ hiện thế chỗ giờ, không chen vào cuối dòng: chen là đẩy ✓/■ khỏi con trỏ, bấm ✓ trúng ⋯.
+      m.onclick=function(ev){ev.stopPropagation();opts.onMenu();}; (opts.at?top:r).appendChild(m);}
     return r;
   }
   // Chỉ thay chữ giờ, không dựng lại cây: dựng lại là mất hover/menu đang mở.
@@ -651,9 +652,9 @@
       onClick:function(){openPicked({value:k});},onMenu:function(){sessionActions(x);}});
     // Dừng một chạm ngay trên dòng: qua menu ⋯ là hai bước cho việc cần làm gấp nhất.
     if(x.status==='running'){var b=document.createElement('button');b.className='tree-stop';b.textContent='\u25A0';b.title='Stop';
-      b.onclick=function(ev){ev.stopPropagation();POST({type:'stopSession',provider:x.provider,id:x.nativeSessionId});};r.insertBefore(b,r.lastChild);}
+      b.onclick=function(ev){ev.stopPropagation();POST({type:'stopSession',provider:x.provider,id:x.nativeSessionId});};r.appendChild(b);}
     if(need&&!x.asking){var dn=document.createElement('button');dn.className='tree-done';dn.textContent='\u2713';dn.title='Done \u2014 take it off this list';
-      dn.onclick=function(ev){ev.stopPropagation();clearNeed(x);};r.insertBefore(dn,r.lastChild);}
+      dn.onclick=function(ev){ev.stopPropagation();clearNeed(x);};r.appendChild(dn);}
     r.setAttribute('data-k',k); return r;
   }
   function renderTree(){

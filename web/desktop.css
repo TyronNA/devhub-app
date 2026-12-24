@@ -35,6 +35,8 @@ body.docked .drawer-box .sheet-section{padding:6px 14px 2px;font-size:11px}
 .tree-act .tree-label{color:var(--vscode-descriptionForeground)}
 .tree-more{display:none;background:none;border:0;color:inherit;font-size:14px;padding:0 4px;cursor:pointer}
 .tree-row:hover .tree-more{display:inline}
+.tree-row:hover .tree-time{display:none}
+.tree-s .tree-more{line-height:1;padding:0 2px}
 .tree-row:hover .tree-badge{display:none}
 .tree-row.two{height:auto;padding-top:5px;padding-bottom:5px}
 .tree-two{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;line-height:1.3}
