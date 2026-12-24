@@ -260,8 +260,8 @@ pub fn start(cfg: Config, data: PathBuf) -> UnboundedSender<Cmd> {
     let stale_queues: HashMap<String, Vec<Queued>> = std::fs::read(data.join("devhub").join("queues.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let pins = std::fs::read(data.join("devhub").join("ports.json")).ok().and_then(|b| serde_json::from_slice::<Vec<u16>>(&b).ok()).unwrap_or_default().into_iter().collect();
     let totp = crate::totp::load(&data.join("devhub"));
-    // Chat trong ngày chưa có tên (lần đầu bật, hoặc app tắt đúng lúc đang đặt).
-    let mut fresh: Vec<&Session> = store.all().iter().filter(|s| s.provider == "claude" && now_ms() - s.updated_at < 86_400_000.0 && !s.extra.contains_key("note")).collect();
+    // Chat trong ngày chưa có tên (lần đầu bật, hoặc app tắt đúng lúc đang đặt), hay đặt bằng luật cũ.
+    let mut fresh: Vec<&Session> = store.all().iter().filter(|s| s.provider == "claude" && now_ms() - s.updated_at < 86_400_000.0 && s.extra.get("note").is_none_or(|n| n["v"] != crate::claude::label::VERSION)).collect();
     fresh.sort_by(|a, b| b.updated_at.total_cmp(&a.updated_at));
     let label_due = fresh.into_iter().take(LABEL_BACKFILL).map(|s| (s.key(), now_ms() + 15_000.0)).collect();
     let hub = Hub { cfg, data, store, clients: HashMap::new(), buffers: Buffers::default(), loading: HashMap::new(), perms: HashMap::new(), procs: HashMap::new(),

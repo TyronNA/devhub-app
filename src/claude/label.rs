@@ -5,6 +5,8 @@ use std::process::Stdio;
 use tokio::io::AsyncWriteExt;
 
 const PROMPT: &str = include_str!("label_prompt.txt");
+/// Tăng khi đổi luật trong prompt: lần mở app sau đọc lại các chat trong ngày bằng luật mới.
+pub const VERSION: u64 = 2;
 /// CLI khởi động ~5 s trên máy đang bận, model ~2 s; quá hạn thì bỏ, lượt sau viết lại.
 const TIMEOUT_SECS: u64 = 90;
 
@@ -33,13 +35,13 @@ pub fn digest(events: &[Value]) -> Option<String> {
     out.push(format!("AI (TIN CUỐI): {}", last.1.map(|a| cut(a, 1500, 2500)).unwrap_or("(chưa trả lời)".into())));
     Some(out.join("\n\n"))
 }
-/// Trả lời của model → `{name,line,need}`. Có `need` mà không trích được câu hỏi thì coi như không: báo thừa làm nhóm mất tin.
+/// Trả lời của model → `{name,line,need}`. `need` suy từ câu trích được, không hỏi model: có lúc nó trích đúng câu đang hỏi mà vẫn ghi `need:false`.
 pub fn parse(stdout: &str) -> Option<Value> {
     let r: Value = serde_json::from_str(stdout.trim()).ok()?;
     let t = r["result"].as_str()?; let v: Value = serde_json::from_str(t.get(t.find('{')?..=t.rfind('}')?)?).ok()?;
     let s = |k: &str, n: usize| v[k].as_str().map(|x| x.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(n).collect::<String>()).unwrap_or_default();
     let name = s("name", 60); if name.is_empty() { return None; }
-    Some(json!({"name":name,"line":s("line", 120),"need":v["need"] == true && !s("ask", 400).is_empty()}))
+    Some(json!({"name":name,"line":s("line", 120),"need":!s("ask", 400).is_empty(),"v":VERSION}))
 }
 pub async fn run(exe: &str, model: &str, cwd: &str, old_name: &str, digest: &str) -> Option<Value> {
     let mut c = crate::sys::tokio_command(crate::config::expand_home(exe));
@@ -70,7 +72,7 @@ mod tests {
     #[test]
     fn parse_chiu_rac_va_doi_bang_chung() {
         let w = |t: &str| json!({"result":t}).to_string();
-        assert_eq!(parse(&w("```json\n{\"name\":\"Dọn ổ\",\"line\":\"Xoá không?\",\"ask\":\"Xoá nhé?\",\"need\":true}\n```")).unwrap(), json!({"name":"Dọn ổ","line":"Xoá không?","need":true}));
+        assert_eq!(parse(&w("```json\n{\"name\":\"Dọn ổ\",\"line\":\"Xoá không?\",\"ask\":\"Xoá nhé?\",\"need\":false}\n```")).unwrap(), json!({"name":"Dọn ổ","line":"Xoá không?","need":true,"v":VERSION}));
         assert_eq!(parse(&w("{\"name\":\"A\",\"line\":\"b\",\"ask\":\"\",\"need\":true}")).unwrap()["need"], false);
         assert!(parse(&w("không phải json")).is_none() && parse("").is_none() && parse(&w("{\"name\":\"\"}")).is_none());
     }
