@@ -611,6 +611,7 @@
     if(!opts.leaf){var tw=document.createElement('span'); tw.className='tree-tw'; tw.textContent=opts.twisty===undefined?'':(opts.twisty?'\u25BE':'\u25B8'); r.appendChild(tw);}
     if(opts.iconEl){var ie=document.createElement('span'); ie.className='tree-ic'; ie.appendChild(opts.iconEl); r.appendChild(ie);}
     if(opts.icon){var ic=document.createElement('span'); ic.className='tree-ic'; ic.textContent=opts.icon; if(opts.color)ic.style.color=opts.color; r.appendChild(ic);}
+    if(opts.repo){var rp=document.createElement('span'); rp.className='tab-repo'; rp.textContent=opts.repo; r.appendChild(rp);}
     var l=document.createElement('span'); l.className='tree-label'; l.textContent=opts.label; r.appendChild(l);
     if(opts.badge){var b=document.createElement('span'); b.className='tree-badge'; b.textContent=opts.badge; r.appendChild(b);}
     if(opts.title)r.title=opts.title;
@@ -623,7 +624,7 @@
   function sessRow(x,depth,withProject){
     var k=x.provider+'|'+x.nativeSessionId,st=x.status==='running'?'\u23F3 ':x.status==='failed'?'\u26A0 ':x.status==='cancelled'?'\u23F9 ':'';
     var r=tRow(depth,{leaf:true,cls:'tree-s'+(k===curSid?' on':''),iconEl:provIcon(x.provider),
-      label:st+(x.name||x.title),badge:withProject?x.projectName:'',title:(x.name||x.title)+'\n'+x.projectName+' \u00B7 '+x.provider+' \u00B7 '+x.status+' \u00B7 '+ago(x.updatedAt),
+      label:st+(x.name||x.title),repo:withProject?tabRepo(x.projectName):'',title:(x.name||x.title)+'\n'+x.projectName+' \u00B7 '+x.provider+' \u00B7 '+x.status+' \u00B7 '+ago(x.updatedAt),
       onClick:function(){openPicked({value:k});},onMenu:function(){sessionActions(x);}});
     // Dừng một chạm ngay trên dòng: qua menu ⋯ là hai bước cho việc cần làm gấp nhất.
     if(x.status==='running'){var b=document.createElement('button');b.className='tree-stop';b.textContent='\u25A0';b.title='Stop';
@@ -664,7 +665,7 @@
       });
       var rec=ss.slice().sort(function(a,b){return b.updatedAt-a.updatedAt;}).slice(0,RECENT_N);
       list.appendChild(tRow(0,{twisty:tIs('recent'),icon:'\uD83D\uDD52',label:'Recent',badge:String(rec.length),onClick:function(){tToggle('recent');}}));
-      if(tIs('recent'))rec.forEach(function(x){list.appendChild(sessRow(x,1,false));});
+      if(tIs('recent'))rec.forEach(function(x){list.appendChild(sessRow(x,1,true));});
       list.appendChild(tRow(0,{twisty:tIs('ports'),icon:'\uD83D\uDD0C',label:'Ports',badge:tPorts?String(tPorts.reduce(function(a,g){return a+g.procs.reduce(function(b,p){return b+p.ports.length;},0);},0)):'',onClick:function(){tToggle('ports');}}));
       // Nhóm theo repo như cây extension (host đã gom: Pinned → project → thư mục lạ → System).
       if(tIs('ports')&&tPorts)tPorts.forEach(function(g,gi){
