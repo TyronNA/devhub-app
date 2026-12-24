@@ -491,6 +491,15 @@
     tabs.forEach(function(t){var x=by[t.k];if(x&&(x.status!==t.status||sName(x)!==t.title||(x.projectName&&x.projectName!==t.repo))){t.status=x.status;t.title=sName(x);if(x.projectName)t.repo=x.projectName;ch=true;}});
     if(ch){tabSave();renderTabs();}
   }
+  /** ⌘[ / ⌘]: tab trước / kế theo thứ tự trên thanh tab, hết thì vòng lại. `curSid` chỉ đổi khi server trả lời,
+   *  nên bấm nhanh phải đếm từ tab vừa nhắm tới chứ không từ tab đang hiện. */
+  var tabWant=null;
+  function tabStep(dir){
+    if(!tabs.length)return;
+    var from=tabWant&&Date.now()-tabWant.at<1500?tabWant.k:curSid,i=-1; for(var j=0;j<tabs.length;j++)if(tabs[j].k===from)i=j;
+    var n=tabs[i<0?(dir>0?0:tabs.length-1):(i+dir+tabs.length)%tabs.length]; tabWant={k:n.k,at:Date.now()};
+    if(n.k!==from)openPicked({value:n.k});
+  }
   function tabClose(k){
     var i=-1; for(var j=0;j<tabs.length;j++)if(tabs[j].k===k)i=j; if(i<0)return;
     tabs.splice(i,1); tabSave();
@@ -609,7 +618,7 @@
    * vì cây dựng lại mỗi lần một session đổi status.
    */
   var tOpen=(function(){try{return JSON.parse(localStorage.getItem('devhub.tree')||'null')||{};}catch(e){return {};}})();
-  var tData=null,tRec=15,tQuery='',tPorts=null,tSeq=0;
+  var tData=null,REC=8,tRec=REC,tQuery='',tPorts=null,tSeq=0;
   function tIs(k){return !!tOpen[k];}
   function tToggle(k){tOpen[k]=!tOpen[k];try{localStorage.setItem('devhub.tree',JSON.stringify(tOpen));}catch(e){}
     if(tOpen[k]&&k==='ports')loadPorts(); else renderTree();}
@@ -677,6 +686,7 @@
       group('!need','\u25CF','#e8913a','Needs you',ss.filter(sNeed));
       group('!rec','\uD83D\uDD52','','Recent',sRest(ss).slice(0,tRec));
       if(!tIs('!rec')&&d.total>tRec)list.appendChild(tRow(0,{leaf:true,label:'Show more\u2026',cls:'tree-act',onClick:function(){tRec+=30;fillTree();}}));
+      if(!tIs('!rec')&&tRec>REC)list.appendChild(tRow(0,{leaf:true,label:'Show less',cls:'tree-act',onClick:function(){tRec=REC;renderTree();}}));
       list.appendChild(tRow(0,{twisty:tIs('ports'),icon:'\uD83D\uDD0C',label:'Ports',badge:tPorts?String(tPorts.reduce(function(a,g){return a+g.procs.reduce(function(b,p){return b+p.ports.length;},0);},0)):'',onClick:function(){tToggle('ports');}}));
       // Nhóm theo repo như cây extension (host đã gom: Pinned → project → thư mục lạ → System).
       if(tIs('ports')&&tPorts)tPorts.forEach(function(g,gi){
@@ -1435,9 +1445,10 @@
   renderTabs();
   applyDock();
   document.addEventListener('keydown',function(e){if(e.key!=='Escape')return;if(sheet)closeSheet();else if(dOpen)settle(false);});
-  // ⌘⇧] / ⌘⇧[ (Ctrl trên Linux): session đang chạy kế / trước.
+  // ⌘] / ⌘[ (Ctrl ngoài Mac): tab kế / trước. Thêm ⇧: session đang chạy kế / trước.
   document.addEventListener('keydown',function(e){
-    if(!(e.metaKey||e.ctrlKey)||!e.shiftKey)return;
+    if(!(e.metaKey||e.ctrlKey)||e.altKey)return;
+    if(!e.shiftKey){if(isDesk()&&(e.code==='BracketRight'||e.code==='BracketLeft')){e.preventDefault();tabStep(e.code==='BracketRight'?1:-1);}return;}
     if(e.code==='BracketRight'){e.preventDefault();cycleRunning(1);} else if(e.code==='BracketLeft'){e.preventDefault();cycleRunning(-1);}
   });
   connect();

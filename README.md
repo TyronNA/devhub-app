@@ -221,7 +221,8 @@ In daily use on macOS; the VS Code extension it replaces is retired on this mach
   header; the filter box finds older chats.
 - **Desktop window:** the chat list pinned as a left column (☰ / ⌘B, drag its edge to resize), a tab
   strip with a short repo tag per tab (drag to reorder; right-click: Close / Others / Right / Left / All),
-  Enter sends, ⇧Enter is a newline, ⌘⇧] / ⌘⇧[ jump between running chats. A project can name a Chrome
+  Enter sends, ⇧Enter is a newline, ⌘] / ⌘[ go to the next / previous tab, with ⇧ to the next / previous
+  running chat. A project can name a Chrome
   profile (Projects → Chrome profile…): links in its chats open in that profile.
 - **Tools:** ports, agents, git chip, VPN, 2FA codes, notifications, CLI update check, and a read-only
   SQL pane when `sql` is set in `config.json`.
