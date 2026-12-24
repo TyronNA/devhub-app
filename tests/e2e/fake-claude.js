@@ -3,6 +3,9 @@
 // Prompt chứa "perm" ⇒ hỏi quyền trước khi trả lời; "slow" ⇒ ngủ 3s (để thử cancel/queue).
 const args=process.argv.slice(2);const sid=args[args.indexOf('--session-id')+1]||args[args.indexOf('--resume')+1];
 const out=o=>process.stdout.write(JSON.stringify(o)+'\n');
+// Lần gọi đặt tên (src/claude/label.rs): một phát, đọc hết stdin. Tin cuối có dấu hỏi ⇒ đang đợi người dùng.
+if(args.includes('--no-session-persistence')){const d=require('fs').readFileSync(0,'utf8'),last=d.split('AI (TIN CUỐI): ')[1]||'',ask=/\?/.test(last);
+  process.stdout.write(JSON.stringify({result:JSON.stringify({name:'Việc '+args[args.indexOf('--model')+1],ask:ask?'?':'',need:ask,line:d.includes('Tên cũ: ')?'có tên cũ':'chưa có tên cũ'})}));process.exit(0);}
 require('fs').appendFileSync(process.env.FAKE_LOG||'/dev/null',JSON.stringify({pid:process.pid,args})+'\n');
 let buf='',pending=null,n=0;
 process.stdin.on('data',d=>{buf+=d;let i;while((i=buf.indexOf('\n'))>=0){const line=buf.slice(0,i);buf=buf.slice(i+1);handle(JSON.parse(line));}});

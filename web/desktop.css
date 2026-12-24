@@ -29,16 +29,24 @@ body.docked .drawer-box .sheet-section{padding:6px 14px 2px;font-size:11px}
 .tree-ic{flex:0 0 auto;width:18px;text-align:center;font-size:13px}
 .tree-label{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .tree-badge{flex:0 1 auto;max-width:45%;overflow:hidden;text-overflow:ellipsis;font-size:11.5px;color:var(--vscode-descriptionForeground)}
-.tree-ws .tree-label{font-weight:500}
+.tree-grp{gap:4px;margin-top:6px}
+.tree-grp .tree-label{font-weight:600}
+.tree-grp .tree-ic{width:14px}
 .tree-act .tree-label{color:var(--vscode-descriptionForeground)}
 .tree-more{display:none;background:none;border:0;color:inherit;font-size:14px;padding:0 4px;cursor:pointer}
 .tree-row:hover .tree-more{display:inline}
 .tree-row:hover .tree-badge{display:none}
-/* Emoji 📁 không nhận `color` ⇒ vẽ folder viền bằng CSS để mỗi workspace một màu như extension. */
-.tree-ws .tree-ic{position:relative;flex:0 0 15px;width:15px;height:11px;margin:2px 3px 0 1px;font-size:0;border:1.6px solid currentColor;border-radius:2px;box-sizing:border-box}
-.tree-ws .tree-ic::before{content:"";position:absolute;left:-1.6px;top:-4px;width:6px;height:3px;border:1.6px solid currentColor;border-bottom:0;border-radius:2px 2px 0 0}
+.tree-row.two{height:auto;padding-top:5px;padding-bottom:5px}
+.tree-two{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;line-height:1.3}
+.tree-top{display:flex;align-items:center;gap:6px;min-width:0}
+.tree-s.need .tree-sub{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.tree-time{flex:0 0 auto;font-size:11px;color:var(--vscode-descriptionForeground)}
+.tree-s.run .tree-sub{color:#4ec9b0}
+.tree-sub{overflow:hidden;text-overflow:ellipsis;font-size:11.5px;color:var(--vscode-descriptionForeground)}
+.tree-done{flex:0 0 auto;background:none;border:0;color:#4ec9b0;font-size:14px;padding:4px 6px;cursor:pointer}
 .tree-stop{flex:0 0 auto;background:none;border:0;color:#f14c4c;font-size:11px;padding:0 4px;cursor:pointer}
-.tree-s .tree-ic{width:18px;flex-basis:18px;display:flex;align-items:center;justify-content:center}
+.tree-s{padding-left:10px!important}
+.tree-s .tree-ic{width:16px;flex-basis:16px;display:flex;align-items:center;justify-content:center}
 .tree-row{gap:6px}
 /* Thanh tab: cuộn ngang, không xuống dòng; tab đang xem có gạch accent như editor tab. */
 #tabs{display:flex;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;background:var(--vscode-editor-background);border-bottom:1px solid var(--vscode-panel-border);flex:0 0 auto;min-height:34px}

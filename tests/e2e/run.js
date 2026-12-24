@@ -11,7 +11,7 @@ require('child_process').execFileSync('sqlite3',[path.join(bot,'bot.db'),"create
 fs.writeFileSync(path.join(bot,'bak-0.db'),'');
 const agents=[{name:'bot',cwd:bot,status:'cat state 2>/dev/null || echo not running',start:'echo "running (pid=1)" > state',stop:'rm -f state',logs:'echo line1; echo line2; exec sleep 30'}];
 fs.writeFileSync(path.join(data,'config.json'),JSON.stringify({passcode:'1234',port:0,defaultProject:'proj',agents,agentNames:{C2:'#general'},cliUpdateCheck:false,notify:'always',
-  vpn:[{name:'office',status:`cat ${tmp}/vpnstate 2>/dev/null || echo down`,up:`printf '%s' {otp} > ${tmp}/otp; echo 'x,CONNECTED,SUCCESS,10.8.0.6' > ${tmp}/vpnstate`,down:`rm -f ${tmp}/vpnstate`,check:'echo dns broken; exit 3'}],claude:{executable:fake,model:'',effort:'',appendSystemPrompt:'',autoCompact:''},
+  vpn:[{name:'office',status:`cat ${tmp}/vpnstate 2>/dev/null || echo down`,up:`printf '%s' {otp} > ${tmp}/otp; echo 'x,CONNECTED,SUCCESS,10.8.0.6' > ${tmp}/vpnstate`,down:`rm -f ${tmp}/vpnstate`,check:'echo dns broken; exit 3'}],claude:{labelModel:'lab-model',executable:fake,model:'',effort:'',appendSystemPrompt:'',autoCompact:''},
   codex:{executable:fakeCodex,home:chome,sandbox:'workspace-write',writableRoots:['~/x','rel'],model:'',effort:''},codexBiz:{executable:fakeCodex,home:path.join(tmp,'codex-biz')}}));
 fs.writeFileSync(path.join(data,'devhub','workspaces.json'),JSON.stringify({version:1,workspaces:[{id:'w1',name:'W',createdAt:1,updatedAt:1}],projects:[{id:'p1',workspaceId:'w1',name:'proj',rootPath:proj,createdAt:1,updatedAt:1}]}));
 fs.writeFileSync(path.join(data,'devhub','sessions.json'),JSON.stringify({version:1,sessions:[]}));
@@ -249,6 +249,21 @@ function take(){msgs.length=0;}
   // ---------- đăng xuất thiết bị khác ----------
   const r4=await fetch(base+'/api/stream',{headers:H});const rd4=r4.body.getReader();let closed=false;(async()=>{try{while(true){const {done}=await rd4.read();if(done)break;}}catch{}closed=true;})();
   await new Promise(r=>setTimeout(r,300));
+  // Đặt tên sau lượt: transcript thật do CLI ghi, ở đây ghi tay rồi cho app quét lại.
+  {const lab='11111111-2222-4333-8444-555555555555',dir=path.join(tmp,'claude','projects','lab');fs.mkdirSync(dir,{recursive:true});const now=new Date().toISOString();
+   const row=(type,t)=>JSON.stringify({type,sessionId:lab,cwd:proj,timestamp:now,message:{role:type,id:'m'+Math.random(),content:[{type:'text',text:t}]}})+'\n';
+   const tf=path.join(dir,lab+'.jsonl');fs.writeFileSync(tf,row('user','dọn ổ đĩa giúp')+row('assistant','Xoá luôn nhé?'));
+   const find=async()=>(await (await fetch(base+'/api/sessions?slim=1&limit=500',{headers:H})).json()).sessions.find(x=>x.nativeSessionId===lab);
+   const until=async(f,ms=15000)=>{for(let t=0;t<ms;t+=200){const x=await find();if(x&&f(x))return x;await new Promise(r=>setTimeout(r,200));}return null;};
+   await post({type:'refreshHistory'});ok(!!await until(x=>x.status==='imported'),'chat ngoài app được quét vào danh sách');
+   take();await post({type:'openSession',provider:'claude',id:lab});await waitFor(x=>x.type==='sessionSelected');
+   await post({type:'sendPrompt',text:'lab one'});await waitFor(x=>x.type==='sessionUpdated'&&x.session.status==='done');
+   const a=await until(x=>x.note);ok(a&&a.note.name==='Việc lab-model'&&a.note.need===true&&a.note.line==='chưa có tên cũ','xong lượt: có tên, có dòng tình trạng, tin cuối là câu hỏi → need');
+   await post({type:'clearNeed',provider:'claude',id:lab});const b=await until(x=>!x.note.need);ok(b&&b.note.name==='Việc lab-model','clearNeed: hết đợi, tên giữ nguyên');
+   fs.appendFileSync(tf,row('user','ừ')+row('assistant','Đã xoá xong.'));
+   take();await post({type:'sendPrompt',text:'slow lab two'});await waitFor(x=>x.type==='sessionUpdated'&&x.session.status==='done');
+   const d=await until(x=>x.note.line==='có tên cũ');ok(d&&d.note.need===false,'lượt sau: gửi kèm tên cũ, tin cuối không hỏi → không need');
+  }
   const rot=await fetch(base+'/api/rotate-token?c='+c,{method:'POST',headers:H});const nc=(rot.headers.get('set-cookie')||'').split(';')[0];
   await new Promise(r=>setTimeout(r,500));
   ok(rot.status===204&&nc&&nc!==H.cookie,'rotate → 204 + cookie mới cho máy bấm');

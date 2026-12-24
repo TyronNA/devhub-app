@@ -134,10 +134,10 @@ impl Store {
     }
     fn put(&mut self, mut x: Session) {
         let k = x.key();
-        // `name` chỉ `rename` ghi: lượt đang chạy upsert bản chụp trước khi đổi tên, ghi thẳng là lật tên về cũ.
+        // `note` (label.rs) chỉ `set_note`/`clear_need` ghi, và `name` chỉ `rename` ghi: lượt đang chạy upsert bản chụp trước khi đổi tên, ghi thẳng là lật tên về cũ.
         // Session lạnh bị đụng tới thì về nóng; bản cũ ở archive được sessions.json đè lúc nạp.
         self.cold.remove(&k);
-        if let Some(&i) = self.index.get(&k) { match self.sessions[i].extra.get("name") { Some(n) => { x.extra.insert("name".into(), n.clone()); } None => { x.extra.remove("name"); } } self.sessions[i] = x; } else { self.index.insert(k, self.sessions.len()); self.sessions.push(x); }
+        if let Some(&i) = self.index.get(&k) { for f in ["name", "note"] { match self.sessions[i].extra.get(f) { Some(n) => { x.extra.insert(f.into(), n.clone()); } None => { x.extra.remove(f); } } } self.sessions[i] = x; } else { self.index.insert(k, self.sessions.len()); self.sessions.push(x); }
         self.dirty = true;
     }
     pub fn get(&self, provider: &str, id: &str) -> Option<&Session> { self.index.get(&skey(provider, id)).map(|&i| &self.sessions[i]) }
@@ -149,6 +149,16 @@ impl Store {
         let &i = self.index.get(&skey(provider, id))?;
         if name.is_empty() { self.sessions[i].extra.remove("name"); } else { self.sessions[i].extra.insert("name".into(), Value::String(name.into())); }
         self.cold.remove(&skey(provider, id)); self.dirty = true; Some(self.sessions[i].clone())
+    }
+    /// Không đụng `updated_at`: danh sách xếp theo lần chat, không theo lần đặt tên.
+    pub fn set_note(&mut self, provider: &str, id: &str, note: Value) -> bool {
+        let Some(&i) = self.index.get(&skey(provider, id)) else { return false };
+        self.sessions[i].extra.insert("note".into(), note); self.cold.remove(&skey(provider, id)); self.dirty = true; true
+    }
+    pub fn clear_need(&mut self, provider: &str, id: &str) -> bool {
+        let Some(&i) = self.index.get(&skey(provider, id)) else { return false };
+        let Some(n) = self.sessions[i].extra.get_mut("note").filter(|n| n["need"] == true) else { return false };
+        n["need"] = Value::Bool(false); self.dirty = true; true
     }
     fn save_workspaces(&mut self) {
         match serde_json::to_vec(&self.workspaces) { Ok(b) => { if let Err(e) = write_atomic(&self.dir.join("workspaces.json"), &b) { eprintln!("devhub: ghi workspaces.json lỗi: {e}"); } } Err(e) => eprintln!("devhub: serialize workspaces lỗi: {e}") }
@@ -295,6 +305,18 @@ mod tests {
     fn session_giu_field_la() {
         let s: Session = serde_json::from_value(serde_json::json!({"provider":"claude","nativeSessionId":"a","workspaceId":"w","projectId":"p","cwd":"/","title":"t","status":"done","createdAt":1.5,"updatedAt":2,"name":"tay"})).unwrap();
         assert_eq!(serde_json::to_value(&s).unwrap()["name"], "tay");
+    }
+    #[test]
+    fn note_song_qua_upsert_ban_chup_cu() {
+        let d = std::env::temp_dir().join(format!("dh-note-{}", std::process::id())); std::fs::create_dir_all(d.join("devhub")).unwrap();
+        std::fs::write(d.join("devhub/workspaces.json"), b"{\"version\":1,\"workspaces\":[],\"projects\":[]}").unwrap(); std::fs::write(d.join("devhub/sessions.json"), b"{\"version\":1,\"sessions\":[]}").unwrap();
+        let mut st = Store::open(&d);
+        let snap: Session = serde_json::from_value(serde_json::json!({"provider":"claude","nativeSessionId":"a","workspaceId":"w","projectId":"p","cwd":"/","title":"t","status":"done","createdAt":1,"updatedAt":now_ms()})).unwrap();
+        st.upsert(snap.clone()); assert!(st.set_note("claude", "a", serde_json::json!({"name":"N","line":"L","need":true})));
+        st.upsert(snap); assert_eq!(st.get("claude", "a").unwrap().extra["note"]["need"], true);
+        assert!(st.clear_need("claude", "a") && !st.clear_need("claude", "a") && !st.clear_need("claude", "zz"));
+        assert_eq!(st.get("claude", "a").unwrap().extra["note"]["name"], "N");
+        let _ = std::fs::remove_dir_all(&d);
     }
     #[test]
     fn usage_ghi_gop_con_doi_status_ghi_ngay() {

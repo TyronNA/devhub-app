@@ -22,6 +22,10 @@ pub struct ClaudeConfig {
     pub alt_account_file: String,
     pub alt_account_name: String,
     pub default_account_name: String,
+    /// Model đặt tên + tình trạng cho chat sau mỗi lượt (label.rs). Rỗng = tắt: mỗi lượt tốn thêm một lần gọi.
+    pub label_model: String,
+    /// Chat chạy dưới các thư mục này thì không đặt tên (vd chat giọng nói hỏi một câu rồi thôi).
+    pub label_skip: Vec<String>,
 }
 impl Default for ClaudeConfig {
     fn default() -> Self {
@@ -30,7 +34,7 @@ impl Default for ClaudeConfig {
             models: vec!["opus".into(), "sonnet".into(), "haiku".into(), "fable".into()],
             append_system_prompt: "Before starting a group of tool calls, say in one short line what you are about to do. Keep it to one line, skip it for a single trivial call, and do not restate it afterwards.".into(),
             auto_compact: "auto".into(), prompt_cache_ttl: String::new(), mcp: "inherit".into(), artifacts: true, idle_minutes: 30,
-            alt_account_file: String::new(), alt_account_name: "Alt".into(), default_account_name: "Default".into(),
+            alt_account_file: String::new(), alt_account_name: "Alt".into(), default_account_name: "Default".into(), label_model: String::new(), label_skip: vec![],
         }
     }
 }

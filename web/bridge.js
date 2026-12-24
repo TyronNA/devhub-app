@@ -245,17 +245,28 @@
   function ago(ms){var d=Date.now()-ms;var m=Math.round(d/60000);
     if(m<1)return 'just now'; if(m<60)return m+'m ago';
     var h=Math.round(m/60); if(h<24)return h+'h ago'; return Math.round(h/24)+'d ago';}
+  /** Bản ngắn cho cột trái: `now`, `2m`, `3h`, `4d`. */
+  function agoTag(ms){var a=ago(ms);return a==='just now'?'now':a.replace(' ago','');}
   function openPicked(it){
     var i=it.value.indexOf('|');
     POST({type:'openSession',provider:it.value.slice(0,i),id:it.value.slice(i+1)});
   }
   /** Project lạ có tên là cả đường dẫn (/Users/…/devhub-vscode) ⇒ lấy đoạn cuối trước khi cắt. */
   function shortName(n){n=String(n||'').replace(/\/+$/,'');n=n.slice(n.lastIndexOf('/')+1);return n.length>15?n.slice(0,14)+'\u2026':n;}
+  /** Tên tay đặt > tên model đặt (label.rs) > câu gõ đầu tiên. */
+  function sName(x){return x.name||(x.note&&x.note.name)||x.title;}
+  function sLine(x){return (x.note&&x.note.line)||'';}
+  /** Đang chờ thẻ quyền/câu hỏi thì lượt vẫn `running` nhưng đúng là đang đợi người. */
+  function sNeed(x){return !!x.asking||(x.status!=='running'&&!!(x.note&&x.note.need));}
+  /** Phần còn lại, chat đang chạy đứng đầu (server đã xếp theo giờ; sort của WebKit cũ không ổn định ⇒ ghép tay). */
+  function sRest(list){var run=[],rest=[];list.forEach(function(x){if(!sNeed(x))(x.status==='running'?run:rest).push(x);});return run.concat(rest);}
+  /** Cất ngay trên màn, không đợi server: vòng POST → sessionsChanged → tải lại mất ~1 s. */
+  function clearNeed(x){if(x.note)x.note.need=false;if(docked)renderTree();POST({type:'clearNeed',provider:x.provider,id:x.nativeSessionId});}
   function sessionItems(list){
     return list.map(function(x){
       // Thời gian đứng ĐẦU, tên project cắt còn 15 ký tự: dòng mô tả trên điện thoại chỉ chứa ~40 ký tự.
       // Tên đầy đủ vẫn nằm trong `hay` để ô lọc tìm được.
-      return {label:x.name||x.title,description:ago(x.updatedAt)+' · '+shortName(x.projectName)+' · '+x.provider+' · '+x.status,hay:x.projectName,
+      return {label:sName(x),description:sNeed(x)?ago(x.updatedAt)+' · '+(x.asking?'waiting for your answer':sLine(x)):ago(x.updatedAt)+' · '+(x.status!=='running'&&sLine(x)||x.status),hay:x.projectName+' '+sLine(x),
               value:x.provider+'|'+x.nativeSessionId};
     });
   }
@@ -339,27 +350,32 @@
     try{drawList(JSON.parse(t));}catch(e){}
   }
   function drawList(s){
-    // Đang chạy gom lên đầu: đó là thứ cần nhảy tới nhất, và là chỗ duy nhất bấm Stop được từ xa.
-    var run=s.sessions.filter(function(x){return x.status==='running';}),rest=s.sessions.filter(function(x){return x.status!=='running';});
-    var items=sessionItems(run.concat(rest)),rows=[];
+    // Chat đang đợi người trả lời lên đầu, rồi tới đang chạy: chỗ duy nhất bấm Stop được từ xa.
+    var need=s.sessions.filter(sNeed),all=need.concat(sRest(s.sessions)),items=sessionItems(all),rows=[];
     var list=document.createElement('div'); list.className='sheet-list';
     if(!items.length){var e=document.createElement('div');e.className='sheet-empty';e.textContent='Nothing here yet.';list.appendChild(e);}
     for(var i=0;i<items.length;i++)(function(it,x){
-      if(i===0&&run.length)list.appendChild(sectionHead('Running'));
-      if(i===run.length&&run.length)list.appendChild(sectionHead('Recent'));
-      var line=document.createElement('div'); line.className='sheet-line'; line.setAttribute('data-k',it.value);
+      if(i===0&&need.length)list.appendChild(sectionHead('Needs you'));
+      if(i===need.length&&i)list.appendChild(sectionHead('Recent'));
+      var line=document.createElement('div'); line.className='sheet-line'+(i<need.length?' need':''); line.setAttribute('data-k',it.value);
       var row=document.createElement('button'); row.className='sheet-row stacked'+(it.value===curSid?' on':'');
-      var main=document.createElement('span'); main.className='sheet-label'; main.textContent=(x.status==='running'?'\u25CF ':'')+it.label; row.appendChild(main);
+      var main=document.createElement('span'); main.className='sheet-label'; main.textContent=(x.status==='running'?'\u25CF ':'')+it.label;
+      // Icon + nhãn repo ngắn như cột trái trên máy.
+      var top=document.createElement('span'),ic=document.createElement('span'),rn=tabRepo(x.projectName); top.className='sheet-top'; ic.className='tree-ic'; ic.appendChild(provIcon(x.provider)); top.appendChild(ic);
+      if(rn){var rp=document.createElement('span'); rp.className='tab-repo'; rp.textContent=rn; top.appendChild(rp);}
+      top.appendChild(main); row.appendChild(top);
       var d=document.createElement('span'); d.className='sheet-desc'; d.textContent=it.description; row.appendChild(d);
       row.onclick=function(){settle(false);openPicked(it);};
       // Chuột phải trên desktop; trên điện thoại thì nút ⋯.
       row.oncontextmenu=function(ev){ev.preventDefault();sessionActions(x);};
       var more=document.createElement('button'); more.className='sheet-more'; more.textContent='\u22EF'; more.title='Actions';
       more.onclick=function(){sessionActions(x);};
-      line.appendChild(row); line.appendChild(more);
+      line.appendChild(row);
+      if(i<need.length&&!x.asking){var dn=document.createElement('button'); dn.className='sheet-more sheet-done'; dn.textContent='\u2713'; dn.title='Done \u2014 take it off this list'; dn.onclick=function(){line.hidden=true;clearNeed(x);}; line.appendChild(dn);}
+      line.appendChild(more);
       rows.push({el:line,hay:(it.label+' '+(it.description||'')+' '+(it.hay||'')).toLowerCase()});
       list.appendChild(line);
-    })(items[i],run.concat(rest)[i]);
+    })(items[i],all[i]);
     if(s.total>dLimit){var m=document.createElement('button');m.className='sheet-row';m.textContent='Show more ('+(s.total-dLimit)+' older)\u2026';
       m.onclick=moreRows;list.appendChild(m);
       list.onscroll=function(){if(list.scrollTop+list.clientHeight>list.scrollHeight-400)moreRows();};}
@@ -472,7 +488,7 @@
     var by={},ch=false; for(var i=0;i<list.length;i++)by[list[i].provider+'|'+list[i].nativeSessionId]=list[i];
     // `pending:` chỉ sống trong lượt đầu (đang chạy ⇒ luôn có trong list): vắng mặt = đã rekey/mồ côi, bỏ.
     for(var r=tabs.length-1;r>=0;r--)if(tabs[r].k.indexOf('|pending:')>0&&!by[tabs[r].k]&&tabs[r].k!==curSid){tabs.splice(r,1);ch=true;}
-    tabs.forEach(function(t){var x=by[t.k];if(x&&(x.status!==t.status||(x.name||x.title)!==t.title||(x.projectName&&x.projectName!==t.repo))){t.status=x.status;t.title=x.name||x.title;if(x.projectName)t.repo=x.projectName;ch=true;}});
+    tabs.forEach(function(t){var x=by[t.k];if(x&&(x.status!==t.status||sName(x)!==t.title||(x.projectName&&x.projectName!==t.repo))){t.status=x.status;t.title=sName(x);if(x.projectName)t.repo=x.projectName;ch=true;}});
     if(ch){tabSave();renderTabs();}
   }
   function tabClose(k){
@@ -588,31 +604,36 @@
   }
   // ---------- cây (cột trái desktop) ----------
   /**
-   * Giống cây của extension: Workspace → Project → session, rồi Recent / Ports / Agents. Trạng thái
-   * mở/đóng nhớ qua localStorage. Ports/Agents chỉ quét lúc mở nhánh hoặc ⟳ — Agents chạy lệnh
-   * `status` của từng bot (tới 8 s), mà cây dựng lại mỗi lần một session đổi status.
+   * Xếp theo việc chứ không theo thư mục: Needs you → Recent (đang chạy đứng đầu), rồi Ports. Chọn project ở header,
+   * tìm chat cũ ở ô lọc. Trạng thái mở/đóng nhớ qua localStorage. Ports chỉ quét lúc mở nhánh hoặc ⟳,
+   * vì cây dựng lại mỗi lần một session đổi status.
    */
-  var WS_COLORS=['#b180d7','#4a9eff','#e2b93d','#e8913a','#4ec9b0','#f14c4c'],RECENT_N=8;
-  var tOpen=(function(){try{return JSON.parse(localStorage.getItem('devhub.tree')||'null')||{recent:true};}catch(e){return {recent:true};}})();
-  var tData=null,tPer=15,tQuery='',tPorts=null,tAgents=null;
+  var tOpen=(function(){try{return JSON.parse(localStorage.getItem('devhub.tree')||'null')||{};}catch(e){return {};}})();
+  var tData=null,tRec=15,tQuery='',tPorts=null,tSeq=0;
   function tIs(k){return !!tOpen[k];}
   function tToggle(k){tOpen[k]=!tOpen[k];try{localStorage.setItem('devhub.tree',JSON.stringify(tOpen));}catch(e){}
-    if(tOpen[k]&&k==='ports')loadPorts(); else if(tOpen[k]&&k==='agents')loadAgents(); else renderTree();}
+    if(tOpen[k]&&k==='ports')loadPorts(); else renderTree();}
   function loadPorts(){fetch('/api/ports').then(function(r){return r.json();}).then(function(d){tPorts=d.groups||[];renderTree();}).catch(function(){tPorts=[];renderTree();});}
-  function loadAgents(){fetch('/api/agents').then(function(r){return r.json();}).then(function(d){tAgents=d.agents||[];renderTree();}).catch(function(){tAgents=[];renderTree();});}
   function fillTree(){
-    return fetch('/api/sessions?slim=1&limit='+RECENT_N+'&perProject='+tPer).then(function(r){return r.json();}).then(function(d){tData=d;renderTree();
+    // Đang lọc thì tải rộng: chat cũ không còn thư mục nào để lần tới, ô lọc là đường duy nhất.
+    var seq=++tSeq;
+    return fetch('/api/sessions?slim=1&perProject=15&limit='+(tQuery?DFIND:tRec)).then(function(r){return r.json();}).then(function(d){if(seq!==tSeq)return;tData=d;renderTree();
       // Nhánh mở sẵn từ lần trước (localStorage) mà chưa có dữ liệu thì quét luôn, không thì trống.
-      if(tIs('ports')&&!tPorts)loadPorts(); if(tIs('agents')&&!tAgents)loadAgents();}).catch(function(){});
+      if(tIs('ports')&&!tPorts)loadPorts();}).catch(function(){});
   }
   function tRow(depth,opts){
     var r=document.createElement('div'); r.className='tree-row'+(opts.cls?' '+opts.cls:''); r.style.paddingLeft=(6+depth*20)+'px';
     // Dòng lá (chat, cổng, bot) không giữ chỗ mũi tên: icon đứng đúng chỗ mũi tên của cấp con, như cây VS Code.
     if(!opts.leaf){var tw=document.createElement('span'); tw.className='tree-tw'; tw.textContent=opts.twisty===undefined?'':(opts.twisty?'\u25BE':'\u25B8'); r.appendChild(tw);}
-    if(opts.iconEl){var ie=document.createElement('span'); ie.className='tree-ic'; ie.appendChild(opts.iconEl); r.appendChild(ie);}
+    // Có dòng phụ thì icon + nhãn repo nằm chung hàng với tên, để dòng phụ sát lề và được trọn bề ngang.
+    var top=r; if(opts.sub){top=document.createElement('span'); top.className='tree-top';}
+    if(opts.iconEl){var ie=document.createElement('span'); ie.className='tree-ic'; ie.appendChild(opts.iconEl); top.appendChild(ie);}
     if(opts.icon){var ic=document.createElement('span'); ic.className='tree-ic'; ic.textContent=opts.icon; if(opts.color)ic.style.color=opts.color; r.appendChild(ic);}
-    if(opts.repo){var rp=document.createElement('span'); rp.className='tab-repo'; rp.textContent=opts.repo; r.appendChild(rp);}
-    var l=document.createElement('span'); l.className='tree-label'; l.textContent=opts.label; r.appendChild(l);
+    if(opts.repo){var rp=document.createElement('span'); rp.className='tab-repo'; rp.textContent=opts.repo; top.appendChild(rp);}
+    var l=document.createElement('span'); l.className='tree-label'; l.textContent=opts.label;
+    if(opts.sub){var two=document.createElement('span'),sb=document.createElement('span'); two.className='tree-two'; sb.className='tree-sub'; sb.textContent=opts.sub; top.appendChild(l); two.appendChild(top); two.appendChild(sb); r.appendChild(two); r.className+=' two';}
+    else r.appendChild(l);
+    if(opts.at){var tm=document.createElement('span'); tm.className='tree-time'; tm.setAttribute('data-at',opts.at); tm.textContent=agoTag(opts.at); top.appendChild(tm);}
     if(opts.badge){var b=document.createElement('span'); b.className='tree-badge'; b.textContent=opts.badge; r.appendChild(b);}
     if(opts.title)r.title=opts.title;
     if(opts.onClick)r.onclick=opts.onClick;
@@ -621,51 +642,40 @@
       m.onclick=function(ev){ev.stopPropagation();opts.onMenu();}; r.appendChild(m);}
     return r;
   }
-  function sessRow(x,depth,withProject){
-    var k=x.provider+'|'+x.nativeSessionId,st=x.status==='running'?'\u23F3 ':x.status==='failed'?'\u26A0 ':x.status==='cancelled'?'\u23F9 ':'';
-    var r=tRow(depth,{leaf:true,cls:'tree-s'+(k===curSid?' on':''),iconEl:provIcon(x.provider),
-      label:st+(x.name||x.title),repo:withProject?tabRepo(x.projectName):'',title:(x.name||x.title)+'\n'+x.projectName+' \u00B7 '+x.provider+' \u00B7 '+x.status+' \u00B7 '+ago(x.updatedAt),
+  // Chỉ thay chữ giờ, không dựng lại cây: dựng lại là mất hover/menu đang mở.
+  setInterval(function(){if(!dBox)return;var a=dBox.querySelectorAll('.tree-time');for(var i=0;i<a.length;i++)a[i].textContent=agoTag(+a[i].getAttribute('data-at'));},30000);
+  function sessRow(x,depth){
+    var k=x.provider+'|'+x.nativeSessionId,need=sNeed(x),line=x.asking?'waiting for your answer':x.status==='running'?'\u25CF Running\u2026':sLine(x),st=x.status==='failed'?'\u26A0 ':x.status==='cancelled'?'\u23F9 ':'';
+    var r=tRow(depth,{leaf:true,cls:'tree-s'+(need?' need':'')+(x.status==='running'&&!need?' run':'')+(k===curSid?' on':''),iconEl:provIcon(x.provider),
+      label:st+sName(x),sub:line,at:x.updatedAt,repo:tabRepo(x.projectName),title:sName(x)+'\n'+(line?line+'\n':'')+x.projectName+' \u00B7 '+x.provider+' \u00B7 '+x.status+' \u00B7 '+ago(x.updatedAt),
       onClick:function(){openPicked({value:k});},onMenu:function(){sessionActions(x);}});
     // Dừng một chạm ngay trên dòng: qua menu ⋯ là hai bước cho việc cần làm gấp nhất.
     if(x.status==='running'){var b=document.createElement('button');b.className='tree-stop';b.textContent='\u25A0';b.title='Stop';
       b.onclick=function(ev){ev.stopPropagation();POST({type:'stopSession',provider:x.provider,id:x.nativeSessionId});};r.insertBefore(b,r.lastChild);}
+    if(need&&!x.asking){var dn=document.createElement('button');dn.className='tree-done';dn.textContent='\u2713';dn.title='Done \u2014 take it off this list';
+      dn.onclick=function(ev){ev.stopPropagation();clearNeed(x);};r.insertBefore(dn,r.lastChild);}
     r.setAttribute('data-k',k); return r;
   }
   function renderTree(){
     if(!dBox||!tData)return;
     var d=tData,oList=dBox.querySelector('.sheet-list'),top=oList?oList.scrollTop:0,oIn=dBox.querySelector('.sheet-input'),focus=oIn&&document.activeElement===oIn;
     var list=document.createElement('div'); list.className='sheet-list tree';
-    var ss=d.sessions||[],byP={},run=[];
+    var ss=d.sessions||[];
     tabSync(d.sessions||[]);
-    for(var i=0;i<ss.length;i++){(byP[ss[i].projectId]=byP[ss[i].projectId]||[]).push(ss[i]); if(ss[i].status==='running')run.push(ss[i]);}
     if(tQuery){
-      // Lọc: danh sách phẳng trên những gì đã tải (trang Recent + N mới nhất mỗi project).
+      // Lọc: danh sách phẳng trên những gì đã tải (fillTree nới lên DFIND khi có chữ).
       var terms=tQuery.toLowerCase().split(/\s+/).filter(Boolean),n=0;
-      for(var j=0;j<ss.length;j++){var x=ss[j],hay=((x.name||x.title)+' '+x.projectName+' '+x.provider).toLowerCase(),ok=true;
+      for(var j=0;j<ss.length;j++){var x=ss[j],hay=(sName(x)+' '+x.title+' '+sLine(x)+' '+x.projectName+' '+x.provider).toLowerCase(),ok=true;
         for(var t=0;t<terms.length;t++)if(hay.indexOf(terms[t])<0){ok=false;break;}
-        if(ok){list.appendChild(sessRow(x,0,true));n++;}}
+        if(ok){list.appendChild(sessRow(x,0));n++;}}
       if(!n){var e=document.createElement('div');e.className='sheet-empty';e.textContent='No match.';list.appendChild(e);}
     }else{
-      if(run.length){list.appendChild(tRow(0,{twisty:!tIs('!running'),icon:'\u25CF',color:'#4ec9b0',label:'Running',badge:String(run.length),onClick:function(){tToggle('!running');}}));
-        if(!tIs('!running'))run.forEach(function(x){list.appendChild(sessRow(x,1,true));});}
-      (d.workspaces||[]).forEach(function(w,wi){
-        var ps=(d.projects||[]).filter(function(p){return p.workspaceId===w.id;}),wk='w:'+w.id,wr=0;
-        ps.forEach(function(p){(byP[p.id]||[]).forEach(function(x){if(x.status==='running')wr++;});});
-        list.appendChild(tRow(0,{twisty:tIs(wk),icon:' ',color:WS_COLORS[wi%WS_COLORS.length],label:w.name,badge:wr?'\u25CF '+wr:'',cls:'tree-ws',onClick:function(){tToggle(wk);}}));
-        if(!tIs(wk))return;
-        ps.forEach(function(p){
-          var pk='p:'+p.id,mine=byP[p.id]||[],cnt=(d.counts||{})[p.id]||0,pr=mine.filter(function(x){return x.status==='running';}).length;
-          list.appendChild(tRow(1,{twisty:tIs(pk),label:p.name,badge:pr?'\u25CF '+pr:(cnt?String(cnt):''),title:p.rootPath+(p.account?'\n'+p.account:''),
-            onClick:function(){tToggle(pk);},onMenu:function(){projectActions(p,w.name);}}));
-          if(!tIs(pk))return;
-          if(!mine.length)list.appendChild(tRow(2,{label:'+ New chat\u2026',cls:'tree-act',onClick:function(){projectActions(p,w.name);}}));
-          mine.forEach(function(x){list.appendChild(sessRow(x,2,false));});
-          if(cnt>mine.length)list.appendChild(tRow(2,{label:(cnt-mine.length)+' older\u2026',cls:'tree-act',onClick:function(){tPer+=30;fillTree();}}));
-        });
-      });
-      var rec=ss.slice().sort(function(a,b){return b.updatedAt-a.updatedAt;}).slice(0,RECENT_N);
-      list.appendChild(tRow(0,{twisty:tIs('recent'),icon:'\uD83D\uDD52',label:'Recent',badge:String(rec.length),onClick:function(){tToggle('recent');}}));
-      if(tIs('recent'))rec.forEach(function(x){list.appendChild(sessRow(x,1,true));});
+      var group=function(k,icon,color,label,rows){if(!rows.length)return;
+        list.appendChild(tRow(0,{twisty:!tIs(k),icon:icon,color:color,label:label,badge:String(rows.length),cls:'tree-grp',onClick:function(){tToggle(k);}}));
+        if(!tIs(k))rows.forEach(function(x){list.appendChild(sessRow(x,0));});};
+      group('!need','\u25CF','#e8913a','Needs you',ss.filter(sNeed));
+      group('!rec','\uD83D\uDD52','','Recent',sRest(ss).slice(0,tRec));
+      if(!tIs('!rec')&&d.total>tRec)list.appendChild(tRow(0,{leaf:true,label:'Show more\u2026',cls:'tree-act',onClick:function(){tRec+=30;fillTree();}}));
       list.appendChild(tRow(0,{twisty:tIs('ports'),icon:'\uD83D\uDD0C',label:'Ports',badge:tPorts?String(tPorts.reduce(function(a,g){return a+g.procs.reduce(function(b,p){return b+p.ports.length;},0);},0)):'',onClick:function(){tToggle('ports');}}));
       // Nhóm theo repo như cây extension (host đã gom: Pinned → project → thư mục lạ → System).
       if(tIs('ports')&&tPorts)tPorts.forEach(function(g,gi){
@@ -677,10 +687,6 @@
           list.appendChild(tRow(2,{leaf:true,label:':'+port+'  '+p.command,badge:g.pinned?(p.group||''):'',title:(p.cwd||'')+' \u00B7 pid '+p.pid,onClick:function(){portActions(it);},onMenu:function(){portActions(it);}}));
         });});
       });
-      list.appendChild(tRow(0,{twisty:tIs('agents'),icon:'\uD83E\uDD16',label:'Agents',badge:tAgents?String(tAgents.length):'',onClick:function(){tToggle('agents');}}));
-      if(tIs('agents')&&tAgents)tAgents.forEach(function(a){
-        list.appendChild(tRow(1,{leaf:true,icon:a.running?'\u25CF':'\u25CB',color:a.running?'#4ec9b0':'',label:a.name,badge:a.detail||'',onClick:function(){agentMenu(a);},onMenu:function(){agentMenu(a);}}));
-      });
       list.appendChild(tRow(0,{icon:'>_',label:'Terminal',cls:'tree-act',title:'Toggle the terminal panel (\u2303`)',onClick:function(){termToggle();}}));
       if(sqlOn())list.appendChild(tRow(0,{icon:'\uD83D\uDDC4',label:'SQL\u2026',cls:'tree-act',onClick:function(){openSql();}}));
       list.appendChild(tRow(0,{icon:cliDrifts.length?'\u2699\u2191':'\u2699',label:'VPN, 2FA, updates\u2026',cls:'tree-act',onClick:function(){pickMore();}}));
@@ -690,17 +696,17 @@
     var head=document.createElement('div'); head.className='sheet-head';
     head.appendChild(document.createTextNode('Dev Hub'));
     var tools=document.createElement('span'); tools.className='sheet-tools';
-    tools.appendChild(headBtn('\u27F3','Refresh history, ports, agents',function(){POST({type:'refreshHistory'});if(tIs('ports'))loadPorts();if(tIs('agents'))loadAgents();}));
+    tools.appendChild(headBtn('\u27F3','Refresh history, ports',function(){POST({type:'refreshHistory'});if(tIs('ports'))loadPorts();}));
     tools.appendChild(headBtn('\uD83D\uDCC1','Add project / workspace',function(){manageProjects();}));
-    tools.appendChild(headBtn('\u229F','Collapse all',function(){tOpen={};try{localStorage.setItem('devhub.tree','{}');}catch(e){}renderTree();}));
+    tools.appendChild(headBtn('\u229F','Collapse all',function(){tOpen={'!need':true,'!rec':true};try{localStorage.setItem('devhub.tree',JSON.stringify(tOpen));}catch(e){}renderTree();}));
     tools.appendChild(headBtn('+','New chat',function(){POST({type:'newTab'});}));
     head.appendChild(tools); dBox.appendChild(head);
     var wrap=document.createElement('div'); wrap.className='sheet-filter';
     var input=document.createElement('input'); input.type='text'; input.className='sheet-input'; input.placeholder='Filter\u2026'; input.value=tQuery;
     input.setAttribute('spellcheck','false');
-    input.oninput=function(){tQuery=input.value;renderTree();};
+    input.oninput=function(){var had=!!tQuery;tQuery=input.value;renderTree();if(!!tQuery!==had)fillTree();};
     var clear=document.createElement('button'); clear.className='sheet-clear'; clear.type='button'; clear.textContent='\u2715';
-    clear.onclick=function(){tQuery='';renderTree();};
+    clear.onclick=function(){tQuery='';renderTree();fillTree();};
     wrap.appendChild(input); wrap.appendChild(clear); dBox.appendChild(wrap);
     dBox.appendChild(list);
     if(focus){var ni=dBox.querySelector('.sheet-input');ni.focus();try{ni.setSelectionRange(ni.value.length,ni.value.length);}catch(e){}}
@@ -782,10 +788,12 @@
   function sessionActions(x){
     var key=x.provider+'|'+x.nativeSessionId,items=[{label:'Open',value:'open'},{label:'Rename\u2026',value:'rename'}];
     if(x.status==='running')items.push({label:'Stop',value:'stop'});
+    if(sNeed(x)&&!x.asking)items.push({label:'Done \u2014 take it off \u201CNeeds you\u201D',value:'done'});
     items.push({label:'Copy session ID',description:x.nativeSessionId.slice(0,13),value:'copy'});
-    openSheet(x.name||x.title,items,function(it){
+    openSheet(sName(x),items,function(it){
       if(it.value==='open'){settle(false);openPicked({value:key});}
-      else if(it.value==='rename')openInput('Rename chat (empty = first prompt)',x.name||x.title,'',function(v){POST({type:'renameSession',provider:x.provider,id:x.nativeSessionId,name:v});});
+      else if(it.value==='rename')openInput('Rename chat (empty = first prompt)',sName(x),'',function(v){POST({type:'renameSession',provider:x.provider,id:x.nativeSessionId,name:v});});
+      else if(it.value==='done')clearNeed(x);
       else if(it.value==='stop')POST({type:'stopSession',provider:x.provider,id:x.nativeSessionId});
       else if(it.value==='copy')copyText('Session ID',x.nativeSessionId);
     });

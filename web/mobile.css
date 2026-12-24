@@ -177,6 +177,10 @@ button#send{width:38px;height:38px;border-radius:50%;font-size:20px}
 .sheet-line .sheet-row{flex:1 1 auto;min-width:0;padding-right:4px}
 /* ⋯ là glyph mảnh: màu phụ thì trên nền tối gần như biến mất ⇒ màu chữ chính + đậm; padding hẹp vì mỗi px ở đây là px mất của tên chat. */
 .sheet-more{flex:0 0 auto;background:none;border:none;color:var(--vscode-foreground);font-size:20px;font-weight:700;line-height:1;padding:0 8px 0 2px;border-bottom:1px solid var(--vscode-panel-border)}
+.sheet-top{display:flex;align-items:center;gap:7px;align-self:stretch;min-width:0}
+.sheet-top .sheet-label{min-width:0}
+.sheet-done{color:#4ec9b0;padding:0 12px}
+.sheet-line.need .sheet-desc{white-space:normal}
 .sheet-section{padding:8px 16px 4px;font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--vscode-descriptionForeground)}
 .sheet-ok{margin-left:8px;font:inherit;font-weight:600;background:var(--accent);color:#fff;border:none;border-radius:8px;padding:8px 14px}
 /* SQL pane (config `sql`): phủ toàn màn, dưới #sheet (z 50) để sheet/lỗi vẫn nổi lên trên. */

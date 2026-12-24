@@ -214,7 +214,12 @@ In daily use on macOS; the VS Code extension it replaces is retired on this mach
 - **Composer:** unsent text is kept per chat, so it no longer follows you across tabs. Paste or drop
   an image onto the window; ✏️ (on the phone: 📎 → Draw) opens a sketch pad that attaches the drawing,
   or draws over the attached image at its native size.
-- **Desktop window:** a pinned workspace → project → chat tree (☰ / ⌘B, drag its edge to resize), a tab
+- **Chat list** (left column, phone drawer): Needs you, then Recent (running chats first, each with its age). With `claude.labelModel` set (e.g.
+  `claude-sonnet-5-6`; empty = off) that model names each Claude chat and writes a one-line state after every turn, and a
+  chat whose last answer asks you something moves to Needs you until you reply or press ✓. One extra call per turn
+  (~3.5k tokens), on the chat's own account; `claude.labelSkip` lists folders to leave out. Projects are picked in the
+  header; the filter box finds older chats.
+- **Desktop window:** the chat list pinned as a left column (☰ / ⌘B, drag its edge to resize), a tab
   strip with a short repo tag per tab (drag to reorder; right-click: Close / Others / Right / Left / All),
   Enter sends, ⇧Enter is a newline, ⌘⇧] / ⌘⇧[ jump between running chats. A project can name a Chrome
   profile (Projects → Chrome profile…): links in its chats open in that profile.

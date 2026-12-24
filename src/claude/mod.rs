@@ -1,5 +1,6 @@
 pub mod account;
 pub mod history;
+pub mod label;
 pub mod parser;
 pub mod process;
 

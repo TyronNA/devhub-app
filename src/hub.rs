@@ -53,6 +53,8 @@ pub enum Cmd {
     Proc(ProcMsg),
     Codex(CodexMsg),
     Loaded { key: String, result: Result<Vec<Value>, String> },
+    /// Đặt tên xong (`None` = model lỗi/quá hạn, giữ note cũ).
+    Labeled { key: String, note: Option<Value> },
     History(Vec<Session>),
     PermTimeout { id: String },
     /// Đọc git xong (`None` = không phải repo).
@@ -212,12 +214,18 @@ pub struct Hub {
     focused: Option<bool>,
     totp: Vec<crate::totp::Entry>,
     cli_drifts: Vec<Value>,
+    /// Chat chờ đặt tên → giờ sớm nhất được chạy, và chat đang đặt.
+    label_due: HashMap<String, f64>,
+    labeling: HashSet<String>,
     ticks: u64,
     scanning: bool,
     /// Đang tắt: các lượt bị đóng sẽ báo xong ⇒ KHÔNG được xả hàng chờ (spawn CLI mới lúc thoát, rồi Tick ghi đè queues.json thành rỗng).
     quitting: bool,
 }
 
+/// Hai lượt đặt tên cùng lúc là đủ: mỗi lượt khởi động một CLI (~5 s CPU).
+const LABEL_SLOTS: usize = 2;
+const LABEL_BACKFILL: usize = 30;
 const ATTACHMENT_TTL_SECS: u64 = 30 * 24 * 3600;
 /// Chỉ thư mục attachments của CHÍNH app; thư mục của extension cũ để extension tự lo.
 pub fn prune_attachments(dir: &std::path::Path, ttl: u64) -> usize {
@@ -252,11 +260,15 @@ pub fn start(cfg: Config, data: PathBuf) -> UnboundedSender<Cmd> {
     let stale_queues: HashMap<String, Vec<Queued>> = std::fs::read(data.join("devhub").join("queues.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let pins = std::fs::read(data.join("devhub").join("ports.json")).ok().and_then(|b| serde_json::from_slice::<Vec<u16>>(&b).ok()).unwrap_or_default().into_iter().collect();
     let totp = crate::totp::load(&data.join("devhub"));
+    // Chat trong ngày chưa có tên (lần đầu bật, hoặc app tắt đúng lúc đang đặt).
+    let mut fresh: Vec<&Session> = store.all().iter().filter(|s| s.provider == "claude" && now_ms() - s.updated_at < 86_400_000.0 && !s.extra.contains_key("note")).collect();
+    fresh.sort_by(|a, b| b.updated_at.total_cmp(&a.updated_at));
+    let label_due = fresh.into_iter().take(LABEL_BACKFILL).map(|s| (s.key(), now_ms() + 15_000.0)).collect();
     let hub = Hub { cfg, data, store, clients: HashMap::new(), buffers: Buffers::default(), loading: HashMap::new(), perms: HashMap::new(), procs: HashMap::new(),
         active: HashSet::new(), out_of_turn: HashSet::new(), saw_error: HashSet::new(), cancelled: HashSet::new(), retired: HashSet::new(), queues: HashMap::new(), waiting: VecDeque::new(), stale_queues, queues_saved: String::new(),
         seen: VecDeque::new(), known_slash, scan: Arc::new(history::ScanCache::default()), tx: tx.clone(), proc_tx, codex_tx, cturns: HashMap::new(), warm_codex: HashMap::new(), next_turn: 1,
         compacting: HashSet::new(), cscan: Arc::new(chistory::ScanCache::default()), aliases: HashMap::new(),
-        pins, git: HashMap::new(), focused: None, totp, cli_drifts: vec![], ticks: 0, scanning: false, quitting: false };
+        pins, git: HashMap::new(), focused: None, totp, cli_drifts: vec![], label_due, labeling: HashSet::new(), ticks: 0, scanning: false, quitting: false };
     // Actor panic thì app còn sống mà vô dụng ("hub down"); thoát mã lỗi để launchd mở lại.
     let actor = tokio::spawn(hub.run(rx));
     tokio::spawn(async move { if let Err(e) = actor.await { if e.is_panic() { eprintln!("devhub: hub panic — thoát (70) để launchd mở lại"); std::process::exit(70); } } });
@@ -335,6 +347,7 @@ impl Hub {
                 Cmd::Proc(m) => self.on_proc(m),
                 Cmd::Codex(m) => self.on_codex(m),
                 Cmd::Loaded { key, result } => self.on_loaded(key, result),
+                Cmd::Labeled { key, note } => self.on_labeled(key, note),
                 Cmd::History(found) => { self.scanning = false; if self.store.reconcile(found) > 0 { self.sessions_changed(); } }
                 Cmd::PermTimeout { id } => {
                     if let Some(p) = self.perms.get(&id) { let (pr, sid) = (p.provider.clone(), p.sid.clone()); self.close_card(&pr, &sid, &id, "expired"); }
@@ -483,12 +496,52 @@ impl Hub {
         let moved = was.as_deref() != Some(s.status.as_str());
         if was.as_deref() == Some("running") && (s.status == "done" || s.status == "failed") { self.notify(&s, if s.status == "done" { "finished" } else { "failed" }); }
         self.store.upsert(s.clone());
-        if moved { self.sessions_changed(); }
+        if moved {
+            // Người dùng vừa nhắn tiếp (hoặc bấm dừng) ⇒ câu hỏi cũ hết đợi. Xong lượt thì 2 s nữa đặt lại tên:
+            // CLI ghi nốt transcript, và hàng chờ có thể mở ngay lượt kế.
+            self.store.clear_need(&s.provider, &s.native_session_id);
+            if s.status == "done" || s.status == "failed" { self.label_due.insert(s.key(), now_ms() + 2000.0); } else { self.label_due.remove(&s.key()); }
+            self.sessions_changed();
+        }
         for v in self.viewers(&s.provider, &s.native_session_id) {
             if let Some(c) = self.clients.get_mut(&v) { c.session = Some(s.clone()); }
             self.post(&v, json!({"type":"sessionUpdated","session":s}));
         }
         if s.status != "running" { self.close_perms(&s.provider, &s.native_session_id, "the turn ended"); self.flush_queue(&s.key()); self.drain_waiting(); }
+    }
+
+    // ---------- tên + tình trạng (label.rs) ----------
+    fn drain_labels(&mut self) {
+        let model = self.cfg.claude.label_model.trim().to_string();
+        if model.is_empty() || self.quitting { return; }
+        let now = now_ms();
+        let mut due: Vec<(String, f64)> = self.label_due.iter().filter(|(k, t)| **t <= now && !self.labeling.contains(*k)).map(|(k, t)| (k.clone(), *t)).collect();
+        due.sort_by(|a, b| a.1.total_cmp(&b.1));
+        for (k, _) in due {
+            if self.labeling.len() >= LABEL_SLOTS { return; }
+            self.label_due.remove(&k);
+            let Some((provider, id)) = k.split_once('\u{0}').map(|(p, i)| (p.to_string(), i.to_string())) else { continue };
+            // Lượt mới đang chạy: lúc nó xong sẽ tự hẹn lại.
+            if provider != "claude" || self.is_busy(&provider, &id) { continue; }
+            let Some(s) = self.store.get(&provider, &id) else { continue };
+            if self.cfg.claude.label_skip.iter().any(|r| account::is_under(&s.cwd, &crate::config::expand_home(r).to_string_lossy())) { continue; }
+            let old = s.extra.get("note").and_then(|n| n["name"].as_str()).unwrap_or("").to_string();
+            let (exe, cwd, scan, tx, model) = (self.cfg.claude.executable.clone(), s.cwd.clone(), self.scan.clone(), self.tx.clone(), model.clone());
+            self.labeling.insert(k.clone());
+            tokio::spawn(async move {
+                let text = { let _slot = LOADS.acquire().await;
+                    tokio::task::spawn_blocking(move || history::find_transcript(&id, &scan).and_then(|f| history::load_transcript(&f).ok()).and_then(|v| crate::claude::label::digest(&v))).await.ok().flatten() };
+                let note = match text { Some(t) => crate::claude::label::run(&exe, &model, &cwd, &old, &t).await, None => None };
+                let _ = tx.send(Cmd::Labeled { key: k, note });
+            });
+        }
+    }
+    fn on_labeled(&mut self, key: String, note: Option<Value>) {
+        self.labeling.remove(&key);
+        let (Some(mut note), Some((provider, id))) = (note, key.split_once('\u{0}')) else { return };
+        // Đã có lượt mới trong lúc đặt tên ⇒ câu hỏi vừa đọc được là chuyện cũ; tên thì vẫn dùng.
+        if self.is_busy(provider, id) || self.label_due.contains_key(&key) { note["need"] = json!(false); }
+        if self.store.set_note(provider, id, note) { self.sessions_changed(); }
     }
 
     // ---------- lượt ----------
@@ -765,7 +818,7 @@ impl Hub {
         let project = self.store.workspaces.projects.iter().find(|p| p.id == s.project_id).map(|p| p.name.clone())
             .unwrap_or_else(|| std::path::Path::new(&s.cwd).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
         let title = format!("{project} · {} {what}", codex::label(&s.provider));
-        let body: String = s.title.chars().take(120).collect();
+        let body: String = s.extra.get("name").or(s.extra.get("note").map(|n| &n["name"])).and_then(|n| n.as_str()).unwrap_or(&s.title).chars().take(120).collect();
         // Toast trong trang (như showInformationMessage của extension): mỗi tab tự xét — tab đang xem chính session này thì mắt đã thấy.
         let toast = json!({"type":"toast","title":title,"body":body,"provider":s.provider,"id":s.native_session_id});
         for (id, c) in &self.clients { if always || c.session.as_ref().map(|x| x.key() != s.key()).unwrap_or(true) { self.post(id, toast.clone()); } }
@@ -1085,6 +1138,10 @@ impl Hub {
                 for v in self.viewers(&p, &id) { if let Some(c) = self.clients.get_mut(&v) { c.session = Some(s.clone()); } self.post(&v, json!({"type":"sessionUpdated","session":s})); }
                 self.sessions_changed();
             }
+            "clearNeed" => {
+                let (Some(p), Some(id)) = (id_ok(&m["provider"]), id_ok(&m["id"])) else { return Ok(()) };
+                if self.store.clear_need(&p, &id) { self.sessions_changed(); }
+            }
             "stopSession" => {
                 let (Some(p), Some(id)) = (id_ok(&m["provider"]), id_ok(&m["id"])) else { return Ok(()) };
                 if let Some(s) = self.store.get(&p, &id).cloned() { self.cancel(&s); self.sessions_changed(); }
@@ -1307,11 +1364,12 @@ impl Hub {
         let mut counts: HashMap<&str, usize> = HashMap::new();
         let keep: Vec<bool> = ss.iter().enumerate().map(|(i, s)| { let n = counts.entry(s.project_id.as_str()).or_insert(0); *n += 1;
             // Session đang chạy luôn có mặt, kể cả khi nằm ngoài trang: drawer gom chúng lên đầu.
-            i < limit || *n <= per_project || self.is_busy(&s.provider, &s.native_session_id) }).collect();
+            i < limit || *n <= per_project || s.extra.get("note").is_some_and(|n| n["need"] == true) || self.is_busy(&s.provider, &s.native_session_id) }).collect();
         let counts: HashMap<String, usize> = counts.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
         let sessions: Vec<Value> = ss.into_iter().zip(keep).filter(|(_, k)| *k).map(|(s, _)| {
             let mut v = serde_json::to_value(s).unwrap_or_default();
-            v["projectName"] = json!(self.store.project(&s.project_id).map(|p| p.name.clone()).unwrap_or(s.cwd.clone())); v
+            v["projectName"] = json!(self.store.project(&s.project_id).map(|p| p.name.clone()).unwrap_or(s.cwd.clone()));
+            if self.perms.values().any(|p| p.provider == s.provider && p.sid == s.native_session_id) { v["asking"] = json!(true); } v
         }).collect();
         let projects: Vec<Value> = ws.projects.iter().map(|p| { let mut v = serde_json::to_value(p).unwrap_or_default(); let a = self.account_label(&p.root_path); if !a.is_null() { v["account"] = a; } v }).collect();
         json!({"workspaces":ws.workspaces,"projects":projects,"sessions":sessions,"total":total,"counts":counts})
@@ -1367,6 +1425,7 @@ impl Hub {
         self.store.flush();
         if !self.quitting { self.save_queues(); }
         if self.ticks % 5 == 0 { self.poll_git(); }
+        self.drain_labels();
         // Ảnh dán vào chat: dọn file quá 30 ngày (6 giờ/lần) — không thì thư mục chỉ có lớn lên.
         if self.ticks % 21600 == 30 { let dir = attachment_dir(&self.data); tokio::task::spawn_blocking(move || prune_attachments(&dir, ATTACHMENT_TTL_SECS)); }
         // Lần đầu sau 20 s (đừng tranh lúc khởi động), rồi mỗi giờ; registry thật chỉ hỏi 6 giờ/lần (cache).
