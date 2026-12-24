@@ -425,7 +425,9 @@ function inline(parent,text){
     // có cơ hội khớp, đúng như engine làm khi lookbehind fail.
     if(m[6]&&m[0].charAt(0)==='_'&&/[A-Za-z0-9]/.test(text.charAt(m.index-1))){re.lastIndex=m.index+1;continue}
     if(m.index>last)parent.appendChild(document.createTextNode(text.slice(last,m.index)));
-    const tk=m[0];
+    let tk=m[0];
+    // Dấu câu dính sau URL là của câu văn, không phải của link (như GFM); lùi lastIndex để `**` đứng sau vẫn được đọc.
+    if(m[8]){tk=tk.replace(/[.,;:!?'"*_~\u2026\u201d\u2019\]}]+$/,'');re.lastIndex=m.index+tk.length}
     if(m[1])parent.appendChild(document.createTextNode(tk.slice(1)));                 // \* -> *
     else if(m[2]){const st=el('strong');st.appendChild(el('em',null,tk.slice(3,-3)));parent.appendChild(st)}
     else if(m[3])parent.appendChild(el('strong',null,tk.slice(2,-2)));
