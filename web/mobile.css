@@ -180,7 +180,13 @@ button#send{width:38px;height:38px;border-radius:50%;font-size:20px}
 .sheet-top{display:flex;align-items:center;gap:7px;align-self:stretch;min-width:0}
 .sheet-top .sheet-label{min-width:0}
 .sheet-done{color:#4ec9b0;padding:0 12px}
-.sheet-line.need .sheet-desc{white-space:normal}
+/* Danh sách chat trên điện thoại: dòng tình trạng là thứ đọc nhiều nhất, 13px xám nhạt đọc không nổi. */
+body:not(.docked) .sheet-line .sheet-label{font-size:17px;line-height:1.3;white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+body:not(.docked) .sheet-line .sheet-top{align-items:flex-start}
+body:not(.docked) .sheet-line .sheet-top .tree-ic{padding-top:3px}
+body:not(.docked) .sheet-line .sheet-desc{font-size:15px;line-height:1.4;color:color-mix(in srgb,var(--vscode-editor-foreground) 80%,transparent)}
+body:not(.docked) .sheet-line .tab-repo{font-size:13px}
+body:not(.docked) .sheet-line .sheet-desc{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
 .sheet-section{padding:8px 16px 4px;font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--vscode-descriptionForeground)}
 .sheet-ok{margin-left:8px;font:inherit;font-weight:600;background:var(--accent);color:#fff;border:none;border-radius:8px;padding:8px 14px}
 /* SQL pane (config `sql`): phủ toàn màn, dưới #sheet (z 50) để sheet/lỗi vẫn nổi lên trên. */
