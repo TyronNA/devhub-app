@@ -266,7 +266,7 @@
     return list.map(function(x){
       // Thời gian đứng ĐẦU, tên project cắt còn 15 ký tự: dòng mô tả trên điện thoại chỉ chứa ~40 ký tự.
       // Tên đầy đủ vẫn nằm trong `hay` để ô lọc tìm được.
-      return {label:sName(x),description:sNeed(x)?ago(x.updatedAt)+' · '+(x.asking?'waiting for your answer':sLine(x)):ago(x.updatedAt)+' · '+(x.status!=='running'&&sLine(x)||x.status),hay:x.projectName+' '+sLine(x),
+      return {label:sName(x),description:sNeed(x)?agoTag(x.updatedAt)+' · '+(x.asking?'waiting for your answer':sLine(x)):agoTag(x.updatedAt)+' · '+(x.status!=='running'&&sLine(x)||x.status),hay:x.projectName+' '+sLine(x),
               value:x.provider+'|'+x.nativeSessionId};
     });
   }
@@ -372,7 +372,8 @@
       more.onclick=function(){sessionActions(x);};
       line.appendChild(row);
       if(i<need.length&&!x.asking){var dn=document.createElement('button'); dn.className='sheet-more sheet-done'; dn.textContent='\u2713'; dn.title='Done \u2014 take it off this list'; dn.onclick=function(){line.hidden=true;clearNeed(x);}; line.appendChild(dn);}
-      line.appendChild(more);
+      // Dòng đang chờ đã có ✓: bỏ ⋯ cho tên và câu hỏi thêm chỗ (menu vẫn mở được khi chat về Recent).
+      else line.appendChild(more);
       rows.push({el:line,hay:(it.label+' '+(it.description||'')+' '+(it.hay||'')).toLowerCase()});
       list.appendChild(line);
     })(items[i],all[i]);
