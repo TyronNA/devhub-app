@@ -288,6 +288,7 @@ impl Hub {
                     self.clients.insert(id.clone(), c);
                     self.post(&id, json!({"type":"hello","clientId":id,"build":crate::server::build_id()}));
                     self.post(&id, json!({"type":"mediaBase","base":"/api/file?f="}));
+                    self.post(&id, json!({"type":"quick","items":self.cfg.quick}));
                     if !self.cli_drifts.is_empty() { self.post(&id, json!({"type":"cliUpdates","drifts":self.cli_drifts})); }
                     let _ = reply.send(id);
                 }
@@ -499,10 +500,12 @@ impl Hub {
         if moved {
             // Người dùng vừa nhắn tiếp (hoặc bấm dừng) ⇒ câu hỏi cũ hết đợi. Xong lượt thì 2 s nữa đặt lại tên:
             // CLI ghi nốt transcript, và hàng chờ có thể mở ngay lượt kế.
-            self.store.clear_need(&s.provider, &s.native_session_id);
+            self.store.expire_note(&s.provider, &s.native_session_id);
             if s.status == "done" || s.status == "failed" { self.label_due.insert(s.key(), now_ms() + 2000.0); } else { self.label_due.remove(&s.key()); }
             self.sessions_changed();
         }
+        // `s` là bản chụp của người gọi, còn mang note cũ.
+        let s = self.store.get(&s.provider, &s.native_session_id).cloned().unwrap_or(s);
         for v in self.viewers(&s.provider, &s.native_session_id) {
             if let Some(c) = self.clients.get_mut(&v) { c.session = Some(s.clone()); }
             self.post(&v, json!({"type":"sessionUpdated","session":s}));
@@ -540,8 +543,11 @@ impl Hub {
         self.labeling.remove(&key);
         let (Some(mut note), Some((provider, id))) = (note, key.split_once('\u{0}')) else { return };
         // Đã có lượt mới trong lúc đặt tên ⇒ câu hỏi vừa đọc được là chuyện cũ; tên thì vẫn dùng.
-        if self.is_busy(provider, id) || self.label_due.contains_key(&key) { note["need"] = json!(false); }
-        if self.store.set_note(provider, id, note) { self.sessions_changed(); }
+        if self.is_busy(provider, id) || self.label_due.contains_key(&key) { note["need"] = json!(false); if let Some(o) = note.as_object_mut() { for k in ["done", "left", "reply"] { o.remove(k); } } }
+        if !self.store.set_note(provider, id, note) { return; }
+        self.sessions_changed();
+        let Some(s) = self.store.get(provider, id).cloned() else { return };
+        for v in self.viewers(provider, id) { if let Some(c) = self.clients.get_mut(&v) { c.session = Some(s.clone()); } self.post(&v, json!({"type":"sessionUpdated","session":s})); }
     }
 
     // ---------- lượt ----------

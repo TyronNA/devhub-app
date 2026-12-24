@@ -722,7 +722,43 @@ function renderAll(){const m=$('messages');m.textContent='';pendingRows=new Map(
     m.appendChild(frag);
     while(m.children.length>1500)m.removeChild(m.firstElementChild);
     m.scrollTop=m.scrollHeight}
-  renderHeader()}
+  renderHeader();renderRecap()}
+/**
+ * Thẻ tóm tắt trên ô chat: note.done / note.left / câu đang hỏi, do label.rs viết sau khi lượt xong (~10 s).
+ * Chỉ hiện khi câu trả lời cuối dài hơn vùng nhìn — câu ngắn thì thẻ chỉ lặp lại nó. Quyết một lần mỗi note:
+ * đo chiều cao ở mỗi event là ép reflow.
+ */
+let recapKey='',recapShown=false,recapClosed='';
+function lastAnswer(){const a=$('messages').querySelectorAll('.msg.assistant');return a[a.length-1]||null}
+function renderRecap(){const box=$('recap');if(!box)return;
+  const s=state.session,n=(s&&s.note)||{},idle=!!s&&s.status!=='running';
+  const rows=[];if(n.done)rows.push(['\u2705',n.done]);if(n.left)rows.push(['\u23F3',n.left]);if(n.need&&n.line)rows.push(['\uD83D\uDC49',n.line]);
+  const key=idle&&(n.done||n.left)?s.nativeSessionId+'|'+rows.join('|'):'';
+  renderQuick();
+  if(key===recapKey)return;
+  recapKey=key;box.textContent='';
+  if(key&&key!==recapClosed){const a=lastAnswer();recapShown=!!a&&a.offsetHeight>$('messages').clientHeight*0.8}else recapShown=false;
+  box.hidden=!recapShown;if(!recapShown)return;
+  for(const r of rows){const d=el('div','rc-row');d.appendChild(el('span','rc-ic',r[0]));d.appendChild(el('span','rc-tx',r[1]));box.appendChild(d)}
+  const bar=el('div','rc-bar'),top=el('button','rc-btn','Read from top \u2191'),x=el('button','rc-btn','\u2715');
+  top.onclick=()=>{const m=$('messages'),a=lastAnswer();if(a)m.scrollTop+=a.getBoundingClientRect().top-m.getBoundingClientRect().top-8};
+  x.title='Close';x.onclick=()=>{recapClosed=key;recapShown=false;box.hidden=true};
+  bar.appendChild(top);bar.appendChild(x);box.appendChild(bar);
+  // Thẻ chiếm chỗ của khung tin: đang ở đáy thì giữ ở đáy, đang đọc giữa chừng thì để yên.
+  if(stuckToBottom){const m=$('messages');m.scrollTop=m.scrollHeight}}
+/**
+ * Hàng nút trên ô chat: câu gợi ý cho đúng lượt này (note.reply) rồi tới câu hay dùng (config `quick`).
+ * Câu hay dùng bấm là gửi. Câu gợi ý do model viết, có thể là một lời duyệt ⇒ chỉ điền vào ô, người bấm gửi.
+ * Chỉ hiện khi chat rảnh và ô nhập trống.
+ */
+let quick=[],quickKey='';
+function renderQuick(rebuild){const box=$('quick');if(!box)return;
+  const s=state.session,sug=(s&&s.status!=='running'&&s.note&&Array.isArray(s.note.reply)&&s.note.reply)||[],key=sug.join('|');
+  if(rebuild||key!==quickKey){quickKey=key;box.textContent='';box.scrollLeft=0;
+    const add=(t,cls,fn)=>{const b=el('button','chip quick'+cls,t);b.onclick=fn;box.appendChild(b)};
+    for(const t of sug)add(t,' sug',()=>{const i=$('input');i.value=t;measure();grow();saveStateSoon();renderQuick();i.focus()});
+    for(const t of quick)add(t,'',()=>{if($('input').value.trim())return;$('input').value=t;send()})}
+  box.hidden=!(box.childElementCount&&s&&s.status!=='running'&&!$('input').value&&!pending.length)}
 /** Chọn project/session xong là gõ được ngay. Màn cảm ứng thì không: focus bật bàn phím che nửa
  *  transcript. Đang gõ ở ô khác (ô lọc của cột trái) thì cũng không giành — sessionSelected còn tới
  *  lại sau mỗi lần SSE nối lại, không chỉ khi người dùng bấm. */
@@ -738,7 +774,8 @@ window.addEventListener('message',ev=>{const x=ev.data;
   else if(x.type==='olderEvents')prependOlder(x);
   else if(x.type==='toast')toast(x);
   else if(x.type==='draftSelected'){swapComposer(chatKey(null,x.draft));state={session:null,draft:x.draft,events:[],workspace:x.draft.workspace,project:x.draft.project,model:state.model,effort:state.effort,scm:state.scm};renderAll();focusInput()}
-  else if(x.type==='sessionUpdated'){state.session=x.session;renderHeader()}
+  else if(x.type==='sessionUpdated'){state.session=x.session;renderHeader();renderRecap()}
+  else if(x.type==='quick'){quick=Array.isArray(x.items)?x.items.filter(t=>typeof t==='string'&&t.trim()):[];renderQuick(true)}
   else if(x.type==='event'){
     // Không remember: chỉ báo nhất thời, mở lại transcript không được thấy nó.
     if(x.event.type==='thinking'){setThinkTokens(x.event.tokens);return}
@@ -923,7 +960,7 @@ function grow(){const t=$('input');
   // So với giá trị ĐÃ ghi, không so với offsetHeight: min-height kẹp lại nên hai số có thể
   // lệch nhau mãi mãi và ta ghi lại mỗi event. Mỗi lần ghi là một relayout ô đang focus.
   if(px!==lastH){lastH=px;t.style.height=px}}
-$('input').addEventListener('input',()=>{measure();grow();saveStateSoon();
+$('input').addEventListener('input',()=>{measure();grow();saveStateSoon();renderQuick();
   // "/" là ký tự đầu tiên -> mở picker của host (QuickPick đã có sẵn filter).
   if($('input').value==='/')vscode.postMessage({type:'pickSlash'})});
 // Enter lúc IME (Telex/VNI) còn đang ghép chữ là để chốt chữ, không phải để gửi.
@@ -1028,7 +1065,7 @@ function send(){const t=$('input');const typed=t.value.trim();
   if(!typed&&!paths.length)return; if($('send').disabled)return;
   // Ảnh đi thành trường riêng: Codex gắn bằng -i, Claude mới nối vào prompt.
   vscode.postMessage(paths.length?{type:'sendPrompt',text:typed,attachments:paths}:{type:'sendPrompt',text:typed});
-  t.value='';pending.length=0;renderAttachments();measure();grow();saveState()}
+  t.value='';pending.length=0;renderAttachments();measure();grow();saveState();renderQuick()}
 restoreDraft();
 // Ô rỗng phải nghỉ ở ĐÚNG cỡ mà grow() sẽ tính, nếu không lần tap đầu trên iOS kéo theo một
 // lần relayout giữa animation bàn phím: `rows="3"` là 73px, nội dung rỗng chỉ 32px.

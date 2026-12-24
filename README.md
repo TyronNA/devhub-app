@@ -214,6 +214,9 @@ In daily use on macOS; the VS Code extension it replaces is retired on this mach
 - **Composer:** unsent text is kept per chat, so it no longer follows you across tabs. Paste or drop
   an image onto the window; ✏️ (on the phone: 📎 → Draw) opens a sketch pad that attaches the drawing,
   or draws over the attached image at its native size.
+- **After a turn** (above the composer): a short done / left / needs-you card when the last answer is taller than the
+  screen, with *Read from top*; then a row of replies. Outlined ones are suggested for this turn by `claude.labelModel`
+  and only fill the box; grey ones are your own `quick` list in the config and send at once.
 - **Chat list** (left column, phone drawer): Needs you, then Recent (running chats first, each with its age). With `claude.labelModel` set (e.g.
   `claude-sonnet-5-6`; empty = off) that model names each Claude chat and writes a one-line state after every turn, and a
   chat whose last answer asks you something moves to Needs you until you reply or press ✓. One extra call per turn

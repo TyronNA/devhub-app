@@ -155,6 +155,11 @@ impl Store {
         let Some(&i) = self.index.get(&skey(provider, id)) else { return false };
         self.sessions[i].extra.insert("note".into(), note); self.cold.remove(&skey(provider, id)); self.dirty = true; true
     }
+    /// Lượt mới bắt đầu: câu hỏi và tóm tắt là của lượt trước. Giữ tên và dòng tình trạng tới khi có bản mới.
+    pub fn expire_note(&mut self, provider: &str, id: &str) {
+        let Some(&i) = self.index.get(&skey(provider, id)) else { return };
+        if let Some(Value::Object(n)) = self.sessions[i].extra.get_mut("note") { n.insert("need".into(), Value::Bool(false)); for k in ["done", "left", "reply"] { n.remove(k); } self.dirty = true; }
+    }
     pub fn clear_need(&mut self, provider: &str, id: &str) -> bool {
         let Some(&i) = self.index.get(&skey(provider, id)) else { return false };
         let Some(n) = self.sessions[i].extra.get_mut("note").filter(|n| n["need"] == true) else { return false };
@@ -315,7 +320,8 @@ mod tests {
         st.upsert(snap.clone()); assert!(st.set_note("claude", "a", serde_json::json!({"name":"N","line":"L","need":true})));
         st.upsert(snap); assert_eq!(st.get("claude", "a").unwrap().extra["note"]["need"], true);
         assert!(st.clear_need("claude", "a") && !st.clear_need("claude", "a") && !st.clear_need("claude", "zz"));
-        assert_eq!(st.get("claude", "a").unwrap().extra["note"]["name"], "N");
+        assert!(st.set_note("claude", "a", serde_json::json!({"name":"N","need":true,"done":"x","left":"y"}))); st.expire_note("claude", "a");
+        assert_eq!(st.get("claude", "a").unwrap().extra["note"], serde_json::json!({"name":"N","need":false}));
         let _ = std::fs::remove_dir_all(&d);
     }
     #[test]

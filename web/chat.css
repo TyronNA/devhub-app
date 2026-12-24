@@ -226,6 +226,15 @@ html.blurred #spinner{animation-play-state:paused}
 @media (prefers-reduced-motion:reduce){#spinner{animation:none}}
 
 /* Hàng chờ: tin đã gõ nhưng lượt hiện tại chưa xong. Host là nguồn sự thật. */
+#recap{border:1px solid var(--vscode-panel-border);border-left:3px solid var(--accent);border-radius:8px;padding:7px 10px;margin-bottom:6px;font-size:15px;line-height:1.4;max-height:34vh;overflow-y:auto}
+#recap[hidden],#quick[hidden]{display:none}
+.rc-row{display:flex;gap:7px}.rc-ic{flex:none}.rc-tx{min-width:0;overflow-wrap:anywhere}
+.rc-bar{display:flex;justify-content:flex-end;gap:6px;margin-top:4px}
+.rc-btn{background:none;border:1px solid var(--vscode-panel-border);color:var(--vscode-editor-foreground);border-radius:999px;padding:3px 11px;font:inherit;font-size:13.5px;cursor:pointer}
+#quick{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;padding-bottom:6px;-webkit-overflow-scrolling:touch}
+#quick::-webkit-scrollbar{display:none}
+.chip.quick{flex:none;white-space:nowrap;font-size:14px;padding:4px 12px}
+.chip.quick.sug{border-color:var(--accent);background:var(--accent-soft)}
 #queue{display:flex;flex-direction:column;gap:3px}
 #queue:not(:empty){padding:4px 0 2px}
 .qitem{display:flex;align-items:flex-start;gap:6px;font-size:12px;line-height:1.35;

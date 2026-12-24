@@ -95,11 +95,14 @@ pub struct Config {
     /// `off` | `background` (cửa sổ không focus, hoặc không ai đang xem session đó) | `always`.
     pub notify: String,
     pub cli_update_check: bool,
+    /// Câu hay dùng: hàng nút trên ô chat, bấm là gửi. Rỗng = ẩn.
+    pub quick: Vec<String>,
 }
 impl Default for Config {
     fn default() -> Self {
         Self { passcode: String::new(), port: 39643, lan: false, max_concurrent_turns: 4, max_history_files: 1500, default_project: String::new(), claude: ClaudeConfig::default(),
-            codex: CodexConfig::default(), codex_biz: codex_biz_default(), agents: vec![], agent_names: Default::default(), vpn: vec![], sql: Default::default(), notify: "background".into(), cli_update_check: true }
+            codex: CodexConfig::default(), codex_biz: codex_biz_default(), agents: vec![], agent_names: Default::default(), vpn: vec![], sql: Default::default(), notify: "background".into(), cli_update_check: true,
+            quick: ["ok, go ahead", "what's left?", "continue", "commit", "shorter, please"].map(String::from).to_vec() }
     }
 }
 impl Config {

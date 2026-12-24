@@ -32,7 +32,7 @@ function take(){msgs.length=0;}
   // SSE
   const res=await fetch(base+'/api/stream',{headers:H});const rd=res.body.getReader();let sbuf='';
   (async()=>{try{while(true){const {value,done}=await rd.read();if(done)break;sbuf+=Buffer.from(value).toString();let i;while((i=sbuf.indexOf('\n\n'))>=0){const fr=sbuf.slice(0,i);sbuf=sbuf.slice(i+2);const d=fr.split('\n').filter(l=>l.startsWith('data:')).map(l=>l.slice(5).replace(/^ /,'')).join('\n');if(!d)continue;const x=JSON.parse(d);msgs.push(x);waiters=waiters.filter(w=>{if(w.pred(x)){w.res(x);return false;}return true;});}}}catch{}})();
-  const hello=await waitFor(x=>x.type==='hello');const c=hello.clientId;ok(!!c,'SSE hello có clientId');
+  const hello=await waitFor(x=>x.type==='hello');const c=hello.clientId;ok(!!c,'SSE hello có clientId');ok((await waitFor(x=>x.type==='quick')).items.length>0,'câu hay dùng tới client');
   let seq=0;const post=m=>fetch(base+'/api/msg?c='+c,{method:'POST',headers:H,body:JSON.stringify({...m,__id:'t'+(++seq)})});
   await post({type:'ready'});const dp=await waitFor(x=>x.type==='draftSelected');ok(dp.draft.project.id==='p1'&&dp.draft.provider==='claude','ready không có session → draft của defaultProject');take();
   ok((await fetch(base+'/api/msg?c=nope',{method:'POST',headers:H,body:'{}'})).status===409,'client lạ → 409');
@@ -259,9 +259,10 @@ function take(){msgs.length=0;}
    take();await post({type:'openSession',provider:'claude',id:lab});await waitFor(x=>x.type==='sessionSelected');
    await post({type:'sendPrompt',text:'lab one'});await waitFor(x=>x.type==='sessionUpdated'&&x.session.status==='done');
    const a=await until(x=>x.note);ok(a&&a.note.name==='Việc lab-model'&&a.note.need===true&&a.note.line==='chưa có tên cũ','xong lượt: có tên, có dòng tình trạng, tin cuối là câu hỏi → need');
+   {const u=await waitFor(x=>x.type==='sessionUpdated'&&x.session.nativeSessionId===lab&&x.session.note&&x.session.note.done);ok(u.session.note.done==='xong rồi'&&u.session.note.left==='còn nữa'&&u.session.note.reply[0]==='gửi cả hai','tab đang mở nhận tóm tắt lượt vừa xong');}
    await post({type:'clearNeed',provider:'claude',id:lab});const b=await until(x=>!x.note.need);ok(b&&b.note.name==='Việc lab-model','clearNeed: hết đợi, tên giữ nguyên');
    fs.appendFileSync(tf,row('user','ừ')+row('assistant','Đã xoá xong.'));
-   take();await post({type:'sendPrompt',text:'slow lab two'});await waitFor(x=>x.type==='sessionUpdated'&&x.session.status==='done');
+   take();await post({type:'sendPrompt',text:'slow lab two'});{const u=await waitFor(x=>x.type==='sessionUpdated'&&x.session.status==='running');ok(!u.session.note.done&&!u.session.note.reply&&u.session.note.name==='Việc lab-model','lượt mới chạy: tóm tắt cũ bị bỏ, tên còn');}await waitFor(x=>x.type==='sessionUpdated'&&x.session.status==='done');
    const d=await until(x=>x.note.line==='có tên cũ');ok(d&&d.note.need===false,'lượt sau: gửi kèm tên cũ, tin cuối không hỏi → không need');
   }
   const rot=await fetch(base+'/api/rotate-token?c='+c,{method:'POST',headers:H});const nc=(rot.headers.get('set-cookie')||'').split(';')[0];
