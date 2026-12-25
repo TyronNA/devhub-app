@@ -115,6 +115,7 @@
       // Message riêng của app (không có ở extension): chat.js không biết, bridge nuốt.
       if(x.type==='sessionsChanged'){if(dOpen){clearTimeout(dDeb);dDeb=setTimeout(fillDrawer,800);}return;}
       if(x.type==='portsChanged'){pickPorts();return;}
+      if(x.type==='quotaChanged'){if(quotaPane)quotaPane.draw(x.quota);return;}
       if(x.type==='portKilled'){portKilled(x);return;}
       if(x.type==='agentDone'){agentDone(x);return;}
       if(x.type==='vpnDone'){vpnDone(x);return;}
@@ -307,6 +308,7 @@
     if(isDesk()){
       tools.appendChild(headBtn('\uD83D\uDCC1','Projects',function(){settle(false);manageProjects();}));
       tools.appendChild(headBtn('\uD83D\uDD0C','Ports',function(){settle(false);pickPorts();}));
+      tools.appendChild(headBtn('\uD83D\uDCCA','Quota',function(){settle(false);openQuota();}));
       tools.appendChild(headBtn('\uD83E\uDD16','Agents',function(){settle(false);pickAgents();}));
       tools.appendChild(headBtn('>_','Terminal (\u2303`)',function(){settle(false);termToggle();}));
       if(sqlOn())tools.appendChild(headBtn('\uD83D\uDDC4','SQL',function(){settle(false);openSql();}));
@@ -709,6 +711,7 @@
     head.appendChild(document.createTextNode('Dev Hub'));
     var tools=document.createElement('span'); tools.className='sheet-tools';
     tools.appendChild(headBtn('\u27F3','Refresh history, ports',function(){POST({type:'refreshHistory'});if(tIs('ports'))loadPorts();}));
+    tools.appendChild(headBtn('\uD83D\uDCCA','Quota of every plan',function(){openQuota();}));
     tools.appendChild(headBtn('\uD83D\uDCC1','Add project / workspace',function(){manageProjects();}));
     tools.appendChild(headBtn('\u229F','Collapse all',function(){tOpen={'!need':true,'!rec':true};try{localStorage.setItem('devhub.tree',JSON.stringify(tOpen));}catch(e){}renderTree();}));
     tools.appendChild(headBtn('+','New chat',function(){POST({type:'newTab'});}));
@@ -927,13 +930,13 @@
   function markMore(){var b=document.getElementById('more-btn');if(b)b.textContent=cliDrifts.length?'\u2699\u2191':'\u2699';}
   function pickMore(note){
     var items=[];
-    if(!isDesk()){items.push({label:'\uD83D\uDD13 Unlock Mac',value:'unlock'},{label:'\uD83D\uDCC1 Projects',value:'projects'},{label:'\uD83D\uDD0C Ports',value:'ports'},{label:'\uD83E\uDD16 Agents',value:'agents'},{label:'>_ Run a command',value:'term'});if(sqlOn())items.push({label:'\uD83D\uDDC4 SQL',value:'sql'});}
+    if(!isDesk()){items.push({label:'\uD83D\uDD13 Unlock Mac',value:'unlock'},{label:'\uD83D\uDCCA Quota',value:'quota'},{label:'\uD83D\uDCC1 Projects',value:'projects'},{label:'\uD83D\uDD0C Ports',value:'ports'},{label:'\uD83E\uDD16 Agents',value:'agents'},{label:'>_ Run a command',value:'term'});if(sqlOn())items.push({label:'\uD83D\uDDC4 SQL',value:'sql'});}
     items.push({label:'VPN',value:'vpn'},{label:'2FA codes',value:'totp'});
     cliDrifts.forEach(function(d){items.push({label:'Update '+d.provider+' CLI',description:d.installed+' \u2192 '+d.latest,value:'cli',drift:d});});
     items.push({label:'Sign out other devices\u2026',description:'every other phone/browser must enter the passcode again',value:'rotate'});
     openSheet('More',items,function(it){
       if(it.value==='vpn')pickVpn();else if(it.value==='totp')pickTotp();
-      else if(it.value==='projects')manageProjects();else if(it.value==='ports')pickPorts();else if(it.value==='agents')pickAgents();else if(it.value==='term')pickTerminal();else if(it.value==='sql')openSql();
+      else if(it.value==='quota')openQuota();else if(it.value==='projects')manageProjects();else if(it.value==='ports')pickPorts();else if(it.value==='agents')pickAgents();else if(it.value==='term')pickTerminal();else if(it.value==='sql')openSql();
       // Server chỉ gõ khi màn đang khoá thật; mất ~5–15 s (bật màn, đăng nhập VNC, chờ mở).
       else if(it.value==='unlock'){POST({type:'unlockMac'});pickMore('Unlocking the Mac\u2026');}
       // Không tự chạy npm: lệnh cài global phải được nhìn thấy trước khi chạy.
@@ -1096,6 +1099,50 @@
   if(isDesk()){
     document.addEventListener('keydown',function(e){if(e.ctrlKey&&!e.metaKey&&!e.altKey&&e.code==='Backquote'){e.preventDefault();e.stopPropagation();termToggle();}},true);
     try{if(localStorage.getItem(TERM_OPEN)==='1')setTimeout(function(){termShow(true);},0);}catch(e){}
+  }
+  // ---------- Quota ----------
+  /** Mọi gói một chỗ, luôn là % CÒN LẠI như các vòng cạnh ô chat. Số lần trước hiện ngay, acc nào đọc xong thì vẽ lại. */
+  var quotaPane=null;
+  function closeQuota(){if(quotaPane){clearInterval(quotaPane.timer);quotaPane.remove();quotaPane=null;}}
+  function qClock(t){var d=new Date(t),gap=Math.abs(t-Date.now())/3600000,clock=d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
+    // Trong một tuần thì thứ là đủ; thêm ngày tháng là dòng này rớt xuống hai dòng trên điện thoại.
+    return gap<20?clock:d.toLocaleDateString([],gap<160?{weekday:'short'}:{day:'numeric',month:'short'})+' '+clock;}
+  function qMeter(label,w){
+    var m=el('div','q-meter'),t=el('div','q-line');t.appendChild(el('span','q-lab',label));m.appendChild(t);
+    if(!w){t.appendChild(el('span','q-pct none','\u2014'));return m;}
+    var left=w.left/100;t.appendChild(el('span','q-pct',(left<0.1?'\u26A0 ':'')+Math.round(w.left)+'%'));
+    var bar=el('div','q-bar'),fill=el('div','q-fill');fill.style.width=w.left+'%';fill.style.background=ringColor(left);bar.appendChild(fill);
+    bar.setAttribute('role','meter');bar.setAttribute('aria-valuemin','0');bar.setAttribute('aria-valuemax','100');bar.setAttribute('aria-valuenow',String(w.left));bar.setAttribute('aria-label',label+' left');
+    m.appendChild(bar);
+    if(w.resetsAt){var r=el('div','q-line q-reset');r.appendChild(el('span',null,'resets '+qClock(w.resetsAt)));r.appendChild(el('span',null,qIn(w.resetsAt-Date.now())));m.appendChild(r);}
+    return m;
+  }
+  function qIn(ms){var h=ms/3600000;return h<24?inWords(ms):Math.floor(h/24)+'d '+Math.floor(h%24)+'h';}
+  function openQuota(){
+    if(quotaPane){quotaPane.focus();return;}
+    var P=quotaPane=el('div','sqlpane qpane');P.id='quotapane';P.tabIndex=-1;P.setAttribute('role','dialog');P.setAttribute('aria-label','Quota');
+    var top=el('div','sql-top'),re=headBtn('\u27F3','Ask every plan again',function(){load('force');});
+    top.appendChild(el('b',null,'Quota'));top.appendChild(el('span','q-sub','% left'));top.appendChild(el('span','spacer'));top.appendChild(re);top.appendChild(headBtn('\u2715','Close (Esc)',closeQuota));
+    var list=el('div','q-list'),cur=null;list.appendChild(el('div','sheet-empty','Loading\u2026'));P.appendChild(top);P.appendChild(list);document.body.appendChild(P);P.focus();
+    P.draw=function(q){
+      cur=q;list.textContent='';
+      (q.accounts||[]).forEach(function(a){
+        var gs=a.groups||(a.text?[]:[{}]),state=a.busy?'updating\u2026':a.at?(a.via==='chat'?'from a chat, ':'')+qClock(a.at):a.chatOnly?'':'not read yet';
+        var row=el('section','q-row'),h=el('div','q-head');h.appendChild(el('span','q-name',a.name));if(a.plan)h.appendChild(el('span','q-plan',a.plan));
+        h.appendChild(el('span','q-at',state));row.appendChild(h);
+        gs.forEach(function(g){if(g.label)row.appendChild(el('div','q-group',g.label));
+          var ms=el('div','q-meters');ms.appendChild(qMeter('5 hours',g.h5));ms.appendChild(qMeter('Week',g.d7));row.appendChild(ms);});
+        if(a.text)row.appendChild(el('div','q-text',a.text));
+        if(a.chatOnly)row.appendChild(el('div','q-note','This login does not report its limits; the numbers come from its latest chat.'));
+        if(a.error)row.appendChild(el('div','q-note err','\u26A0 Could not refresh: '+a.error));
+        list.appendChild(row);
+      });
+    };
+    function load(how){fetch('/api/quota?refresh='+how).then(function(r){if(!r.ok)throw 0;return r.json();}).then(function(q){if(quotaPane===P)P.draw(q);})
+      .catch(function(){if(quotaPane===P&&!cur){list.textContent='';list.appendChild(el('div','sheet-empty','Could not read the quota.'));}});}
+    // Đồng hồ đếm ngược tới giờ reset.
+    P.timer=setInterval(function(){if(cur)P.draw(cur);},60000);
+    load('1');
   }
   // ---------- SQL (config.json `sql`) ----------
   /**
@@ -1445,7 +1492,7 @@
   window.addEventListener('resize',applyDock);
   renderTabs();
   applyDock();
-  document.addEventListener('keydown',function(e){if(e.key!=='Escape')return;if(sheet)closeSheet();else if(dOpen)settle(false);});
+  document.addEventListener('keydown',function(e){if(e.key!=='Escape')return;if(sheet)closeSheet();else if(quotaPane)closeQuota();else if(dOpen)settle(false);});
   // ⌘] / ⌘[ (Ctrl ngoài Mac): tab kế / trước. Thêm ⇧: session đang chạy kế / trước.
   document.addEventListener('keydown',function(e){
     if(!(e.metaKey||e.ctrlKey)||e.altKey)return;

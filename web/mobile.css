@@ -220,3 +220,27 @@ body:not(.docked) .sheet-line .tab-repo{font-size:12px}
 .sql-grid td.null{color:var(--vscode-descriptionForeground);font-style:italic}
 /* Điện thoại: list table thành dải trên cùng, nhường chỗ cho kết quả. */
 @media (max-width:700px){.sql-body{flex-direction:column}.sql-side{width:auto;max-height:28vh;border-right:0;border-bottom:1px solid var(--vscode-panel-border)}}
+/* Trang Quota: một thẻ mỗi gói, hai thanh cạnh nhau. */
+.qpane{outline:none}
+.q-sub{font-size:12px;color:var(--vscode-descriptionForeground)}
+.q-list{flex:1;overflow:auto;padding:4px 16px calc(16px + env(safe-area-inset-bottom));width:100%;max-width:760px;margin:0 auto;box-sizing:border-box}
+.q-row{padding:14px 0;border-bottom:1px solid var(--vscode-panel-border)}
+.q-row:last-child{border-bottom:0}
+.q-head{display:flex;align-items:baseline;gap:8px;margin-bottom:8px}
+.q-name{font-size:15px;font-weight:600}
+.q-plan{font-size:12px;color:var(--vscode-descriptionForeground)}
+.q-at{margin-left:auto;font-size:12px;color:var(--vscode-descriptionForeground);white-space:nowrap}
+.q-group{font-size:13px;margin:10px 0 4px}
+.q-head+.q-group{margin-top:0}
+.q-meters{display:grid;grid-template-columns:1fr 1fr;gap:24px}
+.q-line{display:flex;align-items:baseline;justify-content:space-between}
+.q-lab,.q-reset,.q-note{font-size:12px;color:var(--vscode-descriptionForeground)}
+.q-pct{font-size:17px;font-weight:600;font-variant-numeric:tabular-nums}
+.q-pct.none{color:var(--vscode-descriptionForeground);font-weight:400}
+.q-bar{height:6px;border-radius:3px;background:var(--vscode-panel-border);overflow:hidden;margin:4px 0}
+.q-fill{height:100%;border-radius:3px}
+.q-reset{white-space:nowrap;gap:6px}
+.q-text{font-size:14px}
+.q-note{margin-top:6px}
+.q-note.err{color:var(--vscode-editorError-foreground)}
+@media (max-width:700px){.q-meters{gap:16px}}

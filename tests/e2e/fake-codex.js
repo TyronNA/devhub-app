@@ -26,6 +26,7 @@ async function handle(m){
     emit('thread/tokenUsage/updated',{tokenUsage:{last:{totalTokens:1234},modelContextWindow:400000}});
     emit('turn/completed',{turn:{status:'completed'}});emit('thread/status/changed',{status:{type:'idle'}});return;
   }
+  if(m.method==='account/rateLimits/read'){reply({rateLimits:{planType:'plus',primary:{usedPercent:1,windowDurationMins:300,resetsAt:4070908800},secondary:{usedPercent:100,windowDurationMins:10080,resetsAt:4070908800}}});return;}
   if(m.method!=='turn/start'){reply({});return;}
   const turnId='turn-'+(++seq),msgId='reply-'+seq;
   const send=(method,params)=>emit(method,{turnId,...params});

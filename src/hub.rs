@@ -37,6 +37,9 @@ pub enum Cmd {
     Agents { reply: oneshot::Sender<Value> },
     Vpn { reply: oneshot::Sender<Value> },
     Totp { reply: oneshot::Sender<Value> },
+    /// `refresh`: `None` = chỉ xem số đang giữ; `Some(force)` = hỏi lại các CLI.
+    Quota { refresh: Option<bool>, reply: oneshot::Sender<Value> },
+    QuotaDone { id: String, result: crate::quota::Probe },
     /// `None` = hỏi cấu hình (pane có hiện không); `Some((env, sql))` = chạy.
     Sql { req: Option<(String, String)>, reply: oneshot::Sender<Value> },
     /// Cửa sổ desktop đổi focus. Headless không bao giờ gửi ⇒ không bao giờ hiện thông báo.
@@ -214,6 +217,7 @@ pub struct Hub {
     focused: Option<bool>,
     totp: Vec<crate::totp::Entry>,
     cli_drifts: Vec<Value>,
+    quota: crate::quota::Quota,
     /// Chat chờ đặt tên → giờ sớm nhất được chạy, và chat đang đặt.
     label_due: HashMap<String, f64>,
     labeling: HashSet<String>,
@@ -264,7 +268,8 @@ pub fn start(cfg: Config, data: PathBuf) -> UnboundedSender<Cmd> {
     let mut fresh: Vec<&Session> = store.all().iter().filter(|s| s.provider == "claude" && now_ms() - s.updated_at < 86_400_000.0 && s.extra.get("note").is_none_or(|n| n["v"] != crate::claude::label::VERSION)).collect();
     fresh.sort_by(|a, b| b.updated_at.total_cmp(&a.updated_at));
     let label_due = fresh.into_iter().take(LABEL_BACKFILL).map(|s| (s.key(), now_ms() + 15_000.0)).collect();
-    let hub = Hub { cfg, data, store, clients: HashMap::new(), buffers: Buffers::default(), loading: HashMap::new(), perms: HashMap::new(), procs: HashMap::new(),
+    let quota = crate::quota::Quota::open(data.join("devhub").join("quota.json"));
+    let hub = Hub { cfg, data, store, quota, clients: HashMap::new(), buffers: Buffers::default(), loading: HashMap::new(), perms: HashMap::new(), procs: HashMap::new(),
         active: HashSet::new(), out_of_turn: HashSet::new(), saw_error: HashSet::new(), cancelled: HashSet::new(), retired: HashSet::new(), queues: HashMap::new(), waiting: VecDeque::new(), stale_queues, queues_saved: String::new(),
         seen: VecDeque::new(), known_slash, scan: Arc::new(history::ScanCache::default()), tx: tx.clone(), proc_tx, codex_tx, cturns: HashMap::new(), warm_codex: HashMap::new(), next_turn: 1,
         compacting: HashSet::new(), cscan: Arc::new(chistory::ScanCache::default()), aliases: HashMap::new(),
@@ -280,6 +285,7 @@ pub fn start(cfg: Config, data: PathBuf) -> UnboundedSender<Cmd> {
 impl Hub {
     async fn run(mut self, mut rx: UnboundedReceiver<Cmd>) {
         self.scan_history();
+        self.seed_quota();
         while let Some(cmd) = rx.recv().await {
             match cmd {
                 Cmd::Connect { tx, reply } => {
@@ -318,6 +324,18 @@ impl Hub {
                     Some((env, q)) => { let c = self.cfg.sql.clone(); tokio::spawn(async move { let _ = reply.send(crate::sql::run(&c, &env, &q).await); }); }
                 },
                 Cmd::Totp { reply } => { let _ = reply.send(json!({"entries":crate::totp::view(&self.totp, (now_ms() / 1000.0) as u64)})); }
+                Cmd::Quota { refresh, reply } => {
+                    let accounts = self.quota_accounts();
+                    if let Some(force) = refresh { for a in &accounts { if self.quota.begin(&a.id, force) {
+                        let (tx, id, source) = (self.tx.clone(), a.id.clone(), a.source.clone());
+                        tokio::spawn(async move { let result = crate::quota::probe(source).await; let _ = tx.send(Cmd::QuotaDone { id, result }); });
+                    } } }
+                    let _ = reply.send(self.quota.view(&accounts));
+                }
+                Cmd::QuotaDone { id, result } => {
+                    self.quota.done(&id, result);
+                    let v = json!({"type":"quotaChanged","quota":self.quota.view(&self.quota_accounts())}); for id in self.clients.keys() { self.post(id, v.clone()); }
+                }
                 Cmd::Focus(f) => self.focused = Some(f),
                 Cmd::Stats { reply } => {
                     let bytes: usize = self.buffers.m.values().map(|v| v.iter().map(|e| serde_json::to_vec(e).map(|b| b.len()).unwrap_or(0)).sum::<usize>()).sum();
@@ -363,7 +381,7 @@ impl Hub {
                     for p in self.procs.values() { p.close(); }
                     for t in self.cturns.values() { if let Some(pid) = t.pid { tokio::spawn(crate::claude::process::kill_tree(pid)); } }
                     self.warm_codex.clear();
-                    self.store.flush_all();
+                    self.store.flush_all(); self.quota.save();
                     let _ = reply.send(());
                 }
             }
@@ -404,6 +422,30 @@ impl Hub {
     fn account_name(&self, acct: &str) -> String {
         let c = &self.cfg.claude;
         match acct { "claude-alt" => format!("Claude {}", c.alt_account_name), "claude" if !c.alt_account_file.is_empty() => format!("Claude {}", c.default_account_name), a => codex::label(a).to_string() }
+    }
+    fn quota_accounts(&self) -> Vec<crate::quota::Account> {
+        use crate::quota::{Account, Source};
+        let (c, home) = (&self.cfg.claude, crate::config::home()); let mut out = vec![];
+        let mut add = |id: &str, source| out.push(Account { id: id.into(), name: self.account_name(id), source });
+        // Wrapper chọn acc theo cwd ⇒ hỏi acc nào thì phải đứng ở thư mục của acc đó.
+        if self.account_of("claude", &home.to_string_lossy()) == "claude" { add("claude", Source::Claude { exe: c.executable.clone(), cwd: home }); }
+        if !c.alt_account_file.is_empty() && let Some(cwd) = account::read_alt_roots(&c.alt_account_file).into_iter().find(|r| r.is_dir()) { add("claude-alt", Source::Claude { exe: c.executable.clone(), cwd }); }
+        for (id, x) in [("codex", &self.cfg.codex), ("codex-biz", &self.cfg.codex_biz)] { if x.home_dir().is_dir() { add(id, Source::Codex(Box::new(x.clone()))); } }
+        out.extend(self.cfg.quota.iter().filter(|q| !q.command.is_empty()).map(|q| Account { id: format!("cmd:{}", q.name), name: q.name.clone(), source: Source::Command(q.command.clone()) }));
+        out
+    }
+    /// Lần đầu có trang Quota: lấy số từ chat gần nhất của mỗi acc. Sau đó ghi theo từng event — suy từ session thì
+    /// project vừa đổi acc sẽ kéo số của acc cũ sang.
+    fn seed_quota(&mut self) {
+        let want = ["claude", "claude-alt", "codex", "codex-biz"]; if want.iter().all(|a| self.quota.has(a)) { return; }
+        let mut seen: Vec<(f64, String, String, Value)> = self.store.all().iter().filter_map(|s| { let u = s.usage.as_ref()?; let at = crate::quota::observed_at(u); (at > 0.0).then(|| (at, s.provider.clone(), s.cwd.clone(), u.clone())) }).collect();
+        seen.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for (_, p, cwd, u) in seen { let a = self.account_of(&p, &cwd); if !self.quota.has(&a) { self.quota.observe(&a, &u); if want.iter().all(|a| self.quota.has(a)) { break; } } }
+    }
+    fn observe_quota(&mut self, provider: &str, key: &str, usage: &Value) {
+        if crate::quota::observed_at(usage) <= 0.0 { return; }
+        let Some(cwd) = self.store.get(provider, key).map(|s| s.cwd.clone()) else { return };
+        let a = self.account_of(provider, &cwd); self.quota.observe(&a, usage);
     }
     fn running_on(&self, acct: &str) -> usize {
         self.active.iter().filter(|k| k.split_once('\u{0}').and_then(|(p, sid)| self.store.get(p, sid)).map(|s| self.account_of(&s.provider, &s.cwd) == acct).unwrap_or(false)).count()
@@ -710,6 +752,7 @@ impl Hub {
                 let ty = event["type"].as_str().unwrap_or("").to_string();
                 // Bấm dừng = kill ⇒ "exited by signal" là hệ quả, không phải lỗi để báo.
                 if cancelled && ty == "error" { return; }
+                if ty == "usage" { self.observe_quota(&p, &sid, &event["usage"]); }
                 if ty == "usage" && let Some(mut s) = self.store.get(&p, &sid).cloned() {
                     let usage = &event["usage"];
                     s.usage = Some(if event["cumulative"] == true {
@@ -752,6 +795,7 @@ impl Hub {
         match m {
             ProcMsg::Event { key, event, in_turn } => {
                 let k = skey("claude", &key); let t = event["type"].as_str().unwrap_or("").to_string();
+                if t == "usage" { self.observe_quota("claude", &key, &event["usage"]); }
                 if in_turn && self.active.contains(&k) {
                     if t == "usage" { if let Some(mut s) = self.store.get("claude", &key).cloned() { s.usage = Some(merge_usage(s.usage.as_ref(), &event["usage"])); s.updated_at = now_ms(); self.store.upsert_lazy(s.clone()); for v in self.viewers("claude", &key) { if let Some(c) = self.clients.get_mut(&v) { c.session = Some(s.clone()); } } } }
                     if t == "error" { self.saw_error.insert(k.clone()); }
@@ -1431,6 +1475,7 @@ impl Hub {
         self.store.flush();
         if !self.quitting { self.save_queues(); }
         if self.ticks % 5 == 0 { self.poll_git(); }
+        if self.ticks % 30 == 0 { self.quota.save(); }
         self.drain_labels();
         // Ảnh dán vào chat: dọn file quá 30 ngày (6 giờ/lần) — không thì thư mục chỉ có lớn lên.
         if self.ticks % 21600 == 30 { let dir = attachment_dir(&self.data); tokio::task::spawn_blocking(move || prune_attachments(&dir, ATTACHMENT_TTL_SECS)); }

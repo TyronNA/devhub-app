@@ -116,6 +116,7 @@ pub fn router(st: Arc<AppState>) -> Router {
         .route("/api/ports", get(ports))
         .route("/api/agents", get(agents))
         .route("/api/vpn", get(vpn))
+        .route("/api/quota", get(quota))
         .route("/api/debug/stats", get(stats))
         .route("/api/totp", get(totp))
         .route("/api/sql", get(sql_info).post(sql))
@@ -290,6 +291,12 @@ async fn stats(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
 async fn vpn(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
     if !st.authed(&h) { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad or missing token."); }
     match ask(&st, |reply| Cmd::Vpn { reply }).await { Some(v) => ([(header::CACHE_CONTROL, "no-store")], Json(v)).into_response(), None => text(StatusCode::SERVICE_UNAVAILABLE, "hub down") }
+}
+/// `refresh=1` hỏi lại acc nào quá một phút chưa hỏi, `refresh=force` hỏi hết; số mới về sau qua SSE `quotaChanged`.
+async fn quota(State(st): State<Arc<AppState>>, h: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
+    if !st.authed(&h) { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad or missing token."); }
+    let refresh = q.get("refresh").map(|r| r == "force");
+    match ask(&st, |reply| Cmd::Quota { refresh, reply }).await { Some(v) => ([(header::CACHE_CONTROL, "no-store")], Json(v)).into_response(), None => text(StatusCode::SERVICE_UNAVAILABLE, "hub down") }
 }
 async fn totp(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
     if !st.authed(&h) { return text(StatusCode::UNAUTHORIZED, "Dev Hub: bad or missing token."); }

@@ -10,14 +10,16 @@ const bot=path.join(tmp,'bot');fs.mkdirSync(bot);
 require('child_process').execFileSync('sqlite3',[path.join(bot,'bot.db'),"create table threads(thread_ts text,summary text,channel text,last_active_at real);insert into threads values('1.1','old one','C1',1700000000),('2.2','','C2',1700000500);create table messages(thread_ts text,role text,text text);insert into messages values('2.2','user','{\"command\": \"review PR 9\", \"x\": 1}');"]);
 fs.writeFileSync(path.join(bot,'bak-0.db'),'');
 const agents=[{name:'bot',cwd:bot,status:'cat state 2>/dev/null || echo not running',start:'echo "running (pid=1)" > state',stop:'rm -f state',logs:'echo line1; echo line2; exec sleep 30'}];
-fs.writeFileSync(path.join(data,'config.json'),JSON.stringify({passcode:'1234',port:0,defaultProject:'proj',agents,agentNames:{C2:'#general'},cliUpdateCheck:false,notify:'always',
+fs.writeFileSync(path.join(data,'config.json'),JSON.stringify({passcode:'1234',port:0,defaultProject:'proj',agents,agentNames:{C2:'#general'},cliUpdateCheck:false,notify:'always',quota:[{name:'Table',command:['printf','G1\\tWeekly Limit\\t80%%\\t2099-01-01T00:00:00Z\\nG1\\tFive Hour Limit\\t100%%\\t\\n']},{name:'Units',command:['echo','192 units']},{name:'Bad',command:['sh','-c','echo not logged in >&2; exit 4']}],
   vpn:[{name:'office',status:`cat ${tmp}/vpnstate 2>/dev/null || echo down`,up:`printf '%s' {otp} > ${tmp}/otp; echo 'x,CONNECTED,SUCCESS,10.8.0.6' > ${tmp}/vpnstate`,down:`rm -f ${tmp}/vpnstate`,check:'echo dns broken; exit 3'}],claude:{labelModel:'lab-model',executable:fake,model:'',effort:'',appendSystemPrompt:'',autoCompact:''},
   codex:{executable:fakeCodex,home:chome,sandbox:'workspace-write',writableRoots:['~/x','rel'],model:'',effort:''},codexBiz:{executable:fakeCodex,home:path.join(tmp,'codex-biz')}}));
 fs.writeFileSync(path.join(data,'devhub','workspaces.json'),JSON.stringify({version:1,workspaces:[{id:'w1',name:'W',createdAt:1,updatedAt:1}],projects:[{id:'p1',workspaceId:'w1',name:'proj',rootPath:proj,createdAt:1,updatedAt:1}]}));
 fs.writeFileSync(path.join(data,'devhub','sessions.json'),JSON.stringify({version:1,sessions:[]}));
 let fails=0;const ok=(c,m)=>{console.log((c?'✅ ':'❌ ')+m);if(!c)fails++;};
 const srv=spawn(bin,['--headless','--port','0'],{env:{...process.env,DEVHUB_DATA_DIR:data,CLAUDE_CONFIG_DIR:path.join(tmp,'claude'),FAKE_LOG:log,FAKE_CODEX_LOG:clog}});
-let base;const ready=new Promise(r=>{srv.stderr.on('data',d=>{const m=/http:\/\/127\.0\.0\.1:(\d+)/.exec(String(d));if(m&&!base){base='http://127.0.0.1:'+m[1];r();}});});
+// `eprintln!` ghi từng mảnh: máy bận thì một dòng tới thành nhiều chunk ⇒ gom lại, và đợi hết số cổng (khoảng trắng sau nó).
+const portOf=p=>new Promise(r=>{let b='';p.stderr.on('data',d=>{b+=d;const m=/http:\/\/127\.0\.0\.1:(\d+)\s/.exec(b);if(m)r('http://127.0.0.1:'+m[1]);});});
+let base;const ready=portOf(srv).then(b=>{base=b;});
 const msgs=[];let waiters=[];let firstSid='';
 function waitFor(pred,ms=8000){const hit=msgs.find(pred);if(hit)return Promise.resolve(hit);return new Promise((res,rej)=>{const t=setTimeout(()=>rej(new Error('timeout: '+pred)),ms);waiters.push({pred,res:x=>{clearTimeout(t);res(x);}});});}
 function take(){msgs.length=0;}
@@ -158,6 +160,15 @@ function take(){msgs.length=0;}
   take();await post({type:'agentAction',name:'nope',verb:'start'});ok(!!await waitFor(x=>x.type==='error'&&/Unknown agent/.test(x.message)),'tên lạ → từ chối (lệnh chỉ lấy từ config)');
   const th=await (await fetch(base+'/api/agents/threads?name=bot&limit=5',{headers:H})).json();
   ok(th.threads.length===2&&th.threads[0].id==='2.2'&&th.threads[0].title==='review PR 9'&&th.threads[0].at===1700000500000&&th.threads[1].title==='old one'&&th.names.C2==='#general','threads: đúng DB (không vớ bak-0.db), sort mới nhất, title từ message JSON');
+  // ---------- quota ----------
+  ok((await fetch(base+'/api/quota')).status===401,'/api/quota cần cookie');
+  take();const q0=await (await fetch(base+'/api/quota?refresh=1',{headers:H})).json();ok(q0.accounts.every(a=>a.busy)&&q0.accounts.map(a=>a.id).slice(0,2).join()==='claude,codex','quota: trả ngay danh sách acc, đang hỏi');
+  const qd=(await waitFor(x=>x.type==='quotaChanged'&&x.quota.accounts.every(a=>!a.busy),20000)).quota.accounts,qa=n=>qd.find(a=>a.id===n);
+  ok(qa('claude').groups[0].h5.left===62&&qa('claude').groups[0].d7.left===5&&qa('claude').plan==='team','quota Claude: % còn lại từ get_usage');
+  ok(qa('codex').groups[0].d7.left===0&&qa('codex').groups[0].h5.left===99,'quota Codex: account/rateLimits/read');
+  ok(qa('cmd:Table').groups[0].d7.left===80&&qa('cmd:Units').text==='192 units'&&qa('cmd:Bad').error==='not logged in','quota lệnh ngoài: bảng, chữ, lỗi');
+  ok((await (await fetch(base+'/api/quota?refresh=1',{headers:H})).json()).accounts.every(a=>!a.busy),'quota: mở lại trong một phút không hỏi nữa');
+  ok(JSON.parse(fs.readFileSync(path.join(data,'devhub','quota.json'),'utf8')).claude.groups[0].h5.left===62,'quota.json giữ số lần cuối');
   // ---------- ports ----------
   const net=require('net');const lsrv=net.createServer();await new Promise(r=>lsrv.listen(0,'127.0.0.1',r));const lport=lsrv.address().port;
   const pg=await (await fetch(base+'/api/ports',{headers:H})).json();const mine=pg.groups.flatMap(g=>g.procs).find(p=>p.pid===process.pid);
@@ -290,7 +301,7 @@ function take(){msgs.length=0;}
   // Mở lại app: tin chưa gửi hiện thành cảnh báo khi mở session, không tự chạy.
   try{
     const srv2=spawn(bin,['--headless','--port','0'],{env:{...process.env,DEVHUB_DATA_DIR:data,CLAUDE_CONFIG_DIR:path.join(tmp,'claude'),FAKE_LOG:log,FAKE_CODEX_LOG:clog}});
-    const base2=await new Promise(r=>{let done=false;srv2.stderr.on('data',d=>{const m=/http:\/\/127\.0\.0\.1:(\d+)/.exec(String(d));if(m&&!done){done=true;r('http://127.0.0.1:'+m[1]);}});});
+    const base2=await portOf(srv2);
     const lg=await fetch(base2+'/api/login',{method:'POST',body:JSON.stringify({code:'1234'})});const H3={cookie:lg.headers.get('set-cookie').split(';')[0]};
     const r5=await fetch(base2+'/api/stream',{headers:H3});const rd5=r5.body.getReader();let b5='';const m5=[];
     (async()=>{try{while(true){const {value,done}=await rd5.read();if(done)break;b5+=Buffer.from(value).toString();let i;while((i=b5.indexOf('\n\n'))>=0){const fr=b5.slice(0,i);b5=b5.slice(i+2);const d=fr.split('\n').filter(l=>l.startsWith('data:')).map(l=>l.slice(5).replace(/^ /,'')).join('\n');if(d)m5.push(JSON.parse(d));}}}catch{}})();

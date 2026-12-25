@@ -187,6 +187,7 @@ src/agents.rs    long-running bots: make status/start/stop/logs + threads from t
 src/vpn.rs       VPN up/down with an OTP spliced into the configured command
 src/imgsize.rs   image width/height from the file header, so the web can reserve space before a lazy load
 src/sql.rs       read-only SQL pane: config `sql.command` = argv printing TSV (`{env}`/`{sql}` spliced, no shell); hidden when unset
+src/quota.rs     Quota page: % left of every plan, from running chats + the CLIs (`get_usage`, `account/rateLimits/read`) + config `quota`
 src/term.rs      terminal panel: login shell (Windows: PowerShell) on a PTY, WebSocket /api/term/ws, scrollback kept across page reloads
 src/unlock.rs    "Unlock Mac" from the phone: types the login password into the lock screen over local Screen Sharing
 src/totp.rs      2FA codes (RFC 6238); secrets in devhub/totp.json, 0600, never sent to a client
@@ -231,6 +232,10 @@ In daily use on macOS; the VS Code extension it replaces is retired on this mach
   SQL pane when `sql` is set in `config.json`.
   Desktop: ⌃` / `>_` opens a terminal panel under the chat (shells live on when it is hidden). Phone: `>_` runs a
   pasted command (one-shot, no PTY/stdin, 5 min cap) in the open project's root with the login shell.
+- **Quota** (📊 in the chat list, phone → ⚙): what is left of every plan, 5 hours and week, with reset times. It asks the
+  `claude` / `codex` CLIs without starting a turn; a login that does not report its limits shows the numbers from its latest
+  chat. Other plans: `"quota": [{"name": "…", "command": ["tool", "usage"]}]` in `config.json`. Lines of
+  `group⇥window⇥NN%⇥ISO reset time` (% left, window naming "hour" or "week") become bars; any other output is shown as text.
 - **Unlock Mac** (phone → drawer → ⚙, macOS only): types the login password into the lock screen through the Mac's own
   Screen Sharing. Needs Screen Sharing turned on in System Settings (not with `launchctl`) and the login password in the
   Keychain (service `devhub-agent-sudo`, account = your user name); the password is never logged or sent to a client.

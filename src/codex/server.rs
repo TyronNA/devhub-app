@@ -74,6 +74,17 @@ impl Server {
     }
 }
 
+/// Hạn mức gói của acc (`account/rateLimits/read`), không mở thread nào.
+pub async fn rate_limits(cfg: &CodexConfig) -> Result<Value, String> {
+    let mut s = Server::open(cfg, &crate::config::home().to_string_lossy()).map_err(|e| format!("{}: {e}", cfg.executable))?;
+    let r = async {
+        s.rpc("initialize", json!({"clientInfo":{"name":"devhub-app","version":env!("CARGO_PKG_VERSION")}})).await?;
+        s.write(json!({"method":"initialized","params":{}})).await?;
+        s.rpc("account/rateLimits/read", json!({})).await
+    }.await;
+    let _ = s.child.kill().await; r
+}
+
 struct Events {
     turn: u64,
     tx: UnboundedSender<CodexMsg>,

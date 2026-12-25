@@ -6,6 +6,7 @@ mod config;
 mod hub;
 mod imgsize;
 mod ports;
+mod quota;
 mod git;
 mod agents;
 mod cli;
