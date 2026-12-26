@@ -219,7 +219,7 @@ In daily use on macOS; the VS Code extension it replaces is retired on this mach
   screen, with *Read from top*; then a row of replies. Outlined ones are suggested for this turn by `claude.labelModel`
   and only fill the box; grey ones are your own `quick` list in the config and send at once.
 - **Chat list** (left column, phone drawer): Needs you, then Recent (running chats first, each with its age). With `claude.labelModel` set (e.g.
-  `claude-sonnet-5-6`; empty = off) that model names each Claude chat and writes a one-line state after every turn, and a
+  `claude-sonnet-5-6`; empty = off) that model names each Claude chat after what it is doing now and writes a one-line state after every turn, and a
   chat whose last answer asks you something moves to Needs you until you reply or press ✓. One extra call per turn
   (~3.5k tokens), on the chat's own account; `claude.labelSkip` lists folders to leave out. Projects are picked in the
   header; the filter box finds older chats.

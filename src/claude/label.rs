@@ -6,7 +6,7 @@ use tokio::io::AsyncWriteExt;
 
 const PROMPT: &str = include_str!("label_prompt.txt");
 /// Tăng khi đổi luật trong prompt: lần mở app sau đọc lại các chat trong ngày bằng luật mới.
-pub const VERSION: u64 = 3;
+pub const VERSION: u64 = 4;
 /// CLI khởi động ~5 s trên máy đang bận, model ~2 s; quá hạn thì bỏ, lượt sau viết lại.
 const TIMEOUT_SECS: u64 = 90;
 
@@ -15,23 +15,35 @@ fn cut(s: &str, head: usize, tail: usize) -> String {
     let n = s.chars().count(); if n <= head + tail { return s.into(); }
     format!("{} […] {}", s.chars().take(head).collect::<String>(), s.chars().skip(n - tail).collect::<String>())
 }
-/// Câu đầu + 4 lượt gần nhất rút gọn + tin cuối gần như nguyên. `None` = chưa có lượt nào để tóm.
+/// Các câu ở giữa chỉ để model thấy chat đã chuyển việc: đủ dài để hiểu, đủ ít để không thành tiền.
+const MID_TURNS: usize = 40;
+const MID_CHARS: usize = 90;
+/// Lời người dùng thật gõ, bỏ đường dẫn ảnh đính kèm. `None` = dòng CLI tự chèn (bản tóm tắt khi nén, báo job nền): tính là
+/// một lượt thì nó đẩy câu thật ra khỏi các lượt gần nhất.
+fn typed(t: &str) -> Option<String> {
+    if t.starts_with("This session is being continued from a previous conversation") || t.starts_with("<task-notification>") { return None; }
+    let own: Vec<&str> = t.lines().filter(|l| !l.contains("/devhub/attachments/")).collect();
+    let own = own.join("\n").trim().to_string(); Some(if own.is_empty() { "[ảnh]".into() } else { own })
+}
+/// Câu cũ nhất (chat dài chỉ đọc được đuôi file nên có thể không phải câu mở chat) + các câu giữa cắt ngắn + 4 lượt gần nhất rút gọn + tin cuối gần như nguyên. `None` = chưa có lượt nào để tóm.
 pub fn digest(events: &[Value]) -> Option<String> {
-    let mut turns: Vec<(&str, Option<&str>)> = vec![];
+    let mut turns: Vec<(String, Option<&str>)> = vec![];
     for e in events {
         let Some(t) = e["text"].as_str().map(str::trim).filter(|t| !t.is_empty()) else { continue };
-        match e["type"].as_str() { Some("user_message") => turns.push((t, None)), Some("assistant_message") => if let Some(l) = turns.last_mut() { l.1 = Some(t); }, _ => {} }
+        match e["type"].as_str() { Some("user_message") => if let Some(u) = typed(t) { turns.push((u, None)); }, Some("assistant_message") => if let Some(l) = turns.last_mut() { l.1 = Some(t); }, _ => {} }
     }
     let (last, rest) = turns.split_last()?;
     let mut out = vec![];
-    if let Some(first) = rest.first() { out.push(format!("NGƯỜI DÙNG (câu đầu): {}", cut(first.0, 600, 200))); }
+    if let Some(first) = rest.first() { out.push(format!("NGƯỜI DÙNG (câu cũ nhất còn đọc được): {}", cut(&first.0, 600, 200))); }
     let from = rest.len().saturating_sub(4).max(1);
-    if from > 1 { out.push(format!("[… bỏ {} lượt …]", from - 1)); }
+    // Câu cụt ("ok", "tiếp", "sao r") không nói lên việc gì.
+    let mid: Vec<String> = rest.iter().take(from).skip(1).filter(|t| t.0.chars().count() >= 12).map(|t| format!("- {}", cut(&t.0.split_whitespace().collect::<Vec<_>>().join(" "), MID_CHARS, 0))).collect();
+    if !mid.is_empty() { out.push(format!("CÁC CÂU NGƯỜI DÙNG NHẮN Ở GIỮA (cũ → mới, cắt ngắn):\n{}", mid[mid.len().saturating_sub(MID_TURNS)..].join("\n"))); }
     for (u, a) in rest.iter().skip(from) {
         out.push(format!("NGƯỜI DÙNG: {}", cut(u, 400, 150)));
         if let Some(a) = a { out.push(format!("AI: {}", cut(a, 250, 350))); }
     }
-    out.push(format!("NGƯỜI DÙNG (câu cuối): {}", cut(last.0, 1200, 300)));
+    out.push(format!("NGƯỜI DÙNG (câu cuối): {}", cut(&last.0, 1200, 300)));
     out.push(format!("AI (TIN CUỐI): {}", last.1.map(|a| cut(a, 1500, 2500)).unwrap_or("(chưa trả lời)".into())));
     Some(out.join("\n\n"))
 }
@@ -64,11 +76,18 @@ mod tests {
     #[test]
     fn digest_giu_cau_dau_va_tin_cuoi() {
         let mut ev = vec![];
-        for i in 0..8 { ev.push(json!({"type":"user_message","text":format!("hỏi {i}")})); ev.push(json!({"type":"assistant_message","text":format!("nháp {i}")})); ev.push(json!({"type":"assistant_message","text":format!("đáp {i}")})); }
+        for i in 0..8 { ev.push(json!({"type":"user_message","text":format!("câu hỏi số {i}")})); ev.push(json!({"type":"assistant_message","text":format!("nháp {i}")})); ev.push(json!({"type":"assistant_message","text":format!("đáp {i}")})); }
         let d = digest(&ev).unwrap();
-        assert!(d.contains("câu đầu): hỏi 0") && d.contains("bỏ 2 lượt") && d.contains("AI: đáp 3") && d.ends_with("TIN CUỐI): đáp 7") && !d.contains("nháp"));
+        assert!(d.contains("còn đọc được): câu hỏi số 0") && d.contains("cắt ngắn):\n- câu hỏi số 1\n- câu hỏi số 2\n\nNGƯỜI DÙNG: câu hỏi số 3") && d.contains("AI: đáp 3") && d.ends_with("TIN CUỐI): đáp 7") && !d.contains("nháp"));
         assert!(digest(&[]).is_none());
         assert!(digest(&[json!({"type":"user_message","text":"a"})]).unwrap().ends_with("(chưa trả lời)"));
+    }
+    #[test]
+    fn digest_bo_dong_cli_chen_va_duong_dan_anh() {
+        let u = |t: &str| json!({"type":"user_message","text":t}); let a = |t: &str| json!({"type":"assistant_message","text":t});
+        let d = digest(&[u("/x/devhub/attachments/1.png\nlàm tập 1"), a("xong tập 1"), u("This session is being continued from a previous conversation that ran out"), u("làm tập 2"), a("đang dựng"), u("<task-notification>\nx"), a("xong tập 2")]).unwrap();
+        assert_eq!(d, "NGƯỜI DÙNG (câu cũ nhất còn đọc được): làm tập 1\n\nNGƯỜI DÙNG (câu cuối): làm tập 2\n\nAI (TIN CUỐI): xong tập 2");
+        assert!(digest(&[u("/x/devhub/attachments/1.png")]).unwrap().contains("[ảnh]"));
     }
     #[test]
     fn parse_chiu_rac_va_doi_bang_chung() {
